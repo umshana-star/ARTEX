@@ -201,6 +201,11 @@ class Asset(Base):
     value: Mapped[str] = mapped_column(String(500))
     attributes: Mapped[dict] = mapped_column(JSON, default=dict)
     confidence: Mapped[Confidence] = mapped_column(Enum(Confidence), default=Confidence.discovered)
+    # Phase 3: when the asset was first observed (stored rows need a timestamp
+    # for the product asset list; discovery jobs are not always present).
+    discovered_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=_now
+    )
 
     assessment: Mapped[Assessment] = relationship(back_populates="assets")
     findings: Mapped[list["Finding"]] = relationship(
