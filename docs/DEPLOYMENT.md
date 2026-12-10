@@ -8,8 +8,8 @@ constraint, enforced by budget guards and scale-to-zero inference.
 | Component | Dev | Prod (suggested) |
 |-----------|-----|------------------|
 | Backend API | `uvicorn` | Container (Fly.io / Render / small VM) |
+| Web app | `next dev` | Node container / same host as the API |
 | Postgres + pgvector | local / Docker | managed small instance (free–$15/mo) |
-| Redis | local / Docker | managed small instance (free–$10/mo) |
 | Open-weight inference | offline provider | **Modal**, GPU, scale-to-zero |
 | Lead reasoning | offline provider | Claude API (pay-per-token) |
 
@@ -26,7 +26,7 @@ constraint, enforced by budget guards and scale-to-zero inference.
 
 ### Rough monthly envelope (illustrative, verify before relying on it)
 
-- Postgres + Redis (small managed): ~$0–25
+- Postgres (small managed): ~$0–15
 - Claude API (lead role, moderate use): ~$10–40
 - Modal GPU (scale-to-zero, bursty): ~$10–30
 - **These are estimates, not quotes.** Set real caps in `BudgetGuard` and the
@@ -103,14 +103,19 @@ alembic upgrade head                      # or ARTEX_ENV!=prod to auto-create ta
 export ARTEX_OPERATOR_USERNAME=operator ARTEX_OPERATOR_PASSWORD='<strong>'
 uvicorn artex.main:app --host 127.0.0.1 --port 8000
 
-# 3. Verify the environment is suitable BEFORE any assessment:
+# 3. Web app (same host is simplest):
+cd ../web && npm install && npm run build
+export ARTEX_API_URL=http://127.0.0.1:8000
+npx next start -p 3000 -H 0.0.0.0
+
+# 4. Verify the environment is suitable BEFORE any assessment:
 #    (login as operator, then)
 curl -s -X POST localhost:8000/operator/login -H 'content-type: application/json' \
   -d '{"username":"operator","password":"<strong>"}'            # -> token
 curl -s localhost:8000/ops/preflight -H "authorization: Bearer <token>"
 #    Expect {"suitable": true, ...}. If false, you are NOT on a direct-egress host.
 
-# 4. Only when suitable, run the authorized assessment (origin=real_target).
+# 5. Only when suitable, run the authorized assessment (origin=real_target).
 ```
 
 Costs: ~$0–6/month for a small VM (several providers have free tiers). No GPU is
@@ -131,6 +136,6 @@ which black-box discovery does not use.
 
 1. Provide `ANTHROPIC_API_KEY` for the lead role (optional; offline fallback exists).
 2. Create a Modal account, run `modal token new`, deploy the three model files.
-3. Provision Postgres (with `pgvector`) and Redis; set `DATABASE_URL`, `REDIS_URL`.
+3. Provision Postgres (with `pgvector`); set `DATABASE_URL`. No Redis is used.
 4. Review and sign off `docs/MODEL_POLICY.md`.
 5. For each assessment, create a signed Authorization record + target allowlist.

@@ -27,7 +27,6 @@ Legend: ✅ done · 🟡 scaffolded (interface + partial impl) · ⬜ not starte
 - ✅ Live backend verified against a local HTTP target; 11 discovery tests
 - 🟡 JS asset / source-map deep analysis (basic tech fingerprint only so far)
 - ⬜ Passive-DNS / certificate-transparency subdomain enumeration
-- ⬜ DB migrations (Alembic) — currently `create_all` only
 
 ## Phase 3 — Private API Intelligence (Engine B)
 - 🟡 Engine interface + `PrivateApiEngine` skeleton
@@ -56,7 +55,7 @@ Legend: ✅ done · 🟡 scaffolded (interface + partial impl) · ⬜ not starte
   grant; confirm) — identity server-side, inputs validated, override fields rejected, audited
 - ✅ **Alembic migrations** (baseline + Phase 5); clean install + existing-DB upgrade + rollback tested
 - ✅ Security regression tests (unauth, spoofing, another identity, no-session, expired/revoked,
-  tampering, valid operator, production-read-only) — all **116 tests pass**
+  tampering, valid operator, production-read-only) — all **116 tests pass** at the time
 - ⬜ Engine D/E/F: generate write *proposals* from findings; OWASP API Top 10 deterministic checks
 
 ## Phase 6 — Unauthorized-Exposure Detection & Demonstration  ✅ IMPLEMENTED
@@ -86,7 +85,7 @@ Legend: ✅ done · 🟡 scaffolded (interface + partial impl) · ⬜ not starte
   stale pooled connections — proven against a local HTTPS server (SNI capture, right/wrong hostname).
 - ✅ 48 tests (static file:line, exposure paths, personas, redaction, taxonomy, correlation/mismatch,
   before/after, SSRF review, HTTPS pinning: peer-IP/SNI/cert-success+fail/rebinding/redirect/zero-call,
-  report + API) — all **164 tests pass**
+  report + API)
 - ⬜ More framework analyzers (Express/Django/Spring); automated source-patch generation; Next.js UI;
   live run against an actual external target (requires separate approval + configuration)
 
@@ -102,8 +101,7 @@ Legend: ✅ done · 🟡 scaffolded (interface + partial impl) · ⬜ not starte
   runtime_unauthorized_confirmed/protected/inconclusive), badges==counts
 - ✅ Operator-gated `POST /assessments/{id}/orchestrate` (audited, input-validated)
 - ✅ 12 tests (frameworks: Express/Go/Python/coverage; orchestrator: unauth-block/propose-not-
-  validate/approval-requires-operator/approved-confirms/discovery-integration/origin/API) —
-  all **176 tests pass**. See `docs/PHASE7.md`.
+  validate/approval-requires-operator/approved-confirms/discovery-integration/origin/API)
 - 🟡 Deep DB-op/serializer/service-to-service extraction (heuristic); remediation = recommendations
   + regression scaffolds (no automated source patching); Java/PHP/full-JS-AST parsers pending
 - ⬜ Next.js dashboard UI; real-target validation run (requires separate operator approval/config)
@@ -141,8 +139,7 @@ Legend: ✅ done · 🟡 scaffolded (interface + partial impl) · ⬜ not starte
 - ✅ Readiness review: cookie/session isolation (no cookie jar → no bleed; bearer-only noted as limit),
   cross-host redirect token drop, `refused_reason` redaction, **credential_status** (effective/
   ineffective/no_credentials — distinguishes expired creds from anonymous), per-signal exact
-  `observations`, report classification separation (runtime_confirmed always empty); +6 tests; operator
-  runbook documented — all **197 tests pass**
+  `observations`, report classification separation (runtime_confirmed always empty); +6 tests
 - ⬜ GraphQL introspection (authorized POST); deep request-body schema; real external-target run (requires
   explicit operator authorization + credentials — not performed)
 
@@ -168,9 +165,28 @@ Legend: ✅ done · 🟡 scaffolded (interface + partial impl) · ⬜ not starte
 - ⬜ Before/after comparison, regression detection
 - ⬜ Security hardening, CI, structured logging in prod
 
+## TRINITY Phase 2 — security foundation + dashboard shell  ✅ IMPLEMENTED
+- ✅ Assessment create/authorize and discovery start are operator-only; `approved_by` is
+  session-derived and forbidden in the request body
+- ✅ Read routes require an authenticated account (reviewer role); 401/403 tested per route
+- ✅ Login throttling per username + IP (429 + Retry-After); configurable limits
+- ✅ CORS policy from config, default `http://localhost:3000` only
+- ✅ AI compare and ASRI analyze are operator-only
+- ✅ Audit rows for assessment create/authorize and discovery start
+- ✅ Dead `engines/public_surface.py` placeholder removed
+- ✅ Unused Redis removed from config, `.env.example`, Compose and docs
+- ✅ `.gitignore` added (Python, Node, env, build output)
+- ✅ Next.js app shell (`web/`): login, sidebar with 10 sections, top bar, responsive
+  drawer, design-system components, same-origin API proxy
+- ✅ All 10 sections routed with real headings and honest "not built yet" states
+- ✅ 233 tests pass; `next build` passes
+- ⬜ Section content (Overview data, assets graph, findings, traffic, reports, settings)
+- ⬜ Trinity AI planner/worker/verifier, operations and agents views
+- ⬜ Docker Compose application images + clean-install test
+
 ## Dashboard (frontend)
-- ⬜ Next.js scaffold
-- ⬜ Overview, Assessments, Assets, Exposure map, Private API inventory
+- ✅ Next.js scaffold + app shell
+- ⬜ Overview, Assets, Exposure map, Private API inventory
 - ⬜ Attack-path graph, Findings, Evidence viewer, Remediation, Retest
 - ⬜ AI Model Intelligence page (models, GPU, routing, benchmarks, agreement)
 - ⬜ Usage / GPU cost monitoring, Audit history
