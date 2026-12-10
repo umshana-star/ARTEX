@@ -3,8 +3,11 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__
 from .api import ai as ai_api
@@ -13,6 +16,7 @@ from .api import accesscontrol as accesscontrol_api
 from .api import blackbox as blackbox_api
 from .api import discovery as discovery_api
 from .api import operator as operator_api
+from .api import product as product_api
 from .config import get_settings
 from .db import SessionLocal, init_db
 
@@ -53,6 +57,34 @@ def create_app() -> FastAPI:
             allow_headers=["Authorization", "Content-Type"],
         )
 
+    # One error shape for the browser: {error: {code, message}}. The legacy
+    # `detail` key stays so existing API clients and tests keep working.
+    _CODES = {400: "bad_request", 401: "unauthorized", 403: "forbidden",
+              404: "not_found", 409: "conflict", 422: "validation_error",
+              429: "rate_limited", 503: "unavailable"}
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(_request: Request, exc: StarletteHTTPException):
+        message = exc.detail if isinstance(exc.detail, str) else "request failed"
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"code": _CODES.get(exc.status_code, "error"),
+                               "message": message},
+                     "detail": exc.detail},
+            headers=getattr(exc, "headers", None),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_request: Request, exc: RequestValidationError):
+        first = exc.errors()[0] if exc.errors() else {}
+        loc = ".".join(str(part) for part in first.get("loc", []))
+        message = f"invalid request: {loc or 'body'}"
+        return JSONResponse(
+            status_code=422,
+            content={"error": {"code": "validation_error", "message": message},
+                     "detail": exc.errors()},
+        )
+
     @app.get("/health", tags=["meta"])
     def health() -> dict:
         return {"status": "ok", "service": "artex", "version": __version__}
@@ -63,6 +95,7 @@ def create_app() -> FastAPI:
     app.include_router(operator_api.router)
     app.include_router(accesscontrol_api.router)
     app.include_router(blackbox_api.router)
+    app.include_router(product_api.router)
     return app
 
 
