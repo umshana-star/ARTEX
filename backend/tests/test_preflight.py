@@ -109,15 +109,15 @@ class _StubBackend:
 
 # ---- API gating: real_target blocked on failed preflight -------------------
 
-def test_api_real_target_blocked_when_preflight_unsuitable(client):
+def test_api_real_target_blocked_when_preflight_unsuitable(client, operator_client):
     from artex.api.blackbox import get_preflight
     from artex.main import app
     from tests.test_operator_auth import _seed_accounts, _login
 
     _seed_accounts()
-    r = client.post("/assessments", json={"name": "pf", "targets": [{"kind": "domain", "value": "dovetail.co.za"}]})
+    r = operator_client.post("/assessments", json={"name": "pf", "targets": [{"kind": "domain", "value": "dovetail.co.za"}]})
     aid = r.json()["id"]
-    client.post(f"/assessments/{aid}/authorize", json={"approved_by": "o", "intensity": "validated"})
+    operator_client.post(f"/assessments/{aid}/authorize", json={"intensity": "validated"})
     h = _login(client, "operator", "op-pass-123")
 
     unsuitable = PreflightResult(suitable=False, proxy_detected=True, reason="no direct egress")
@@ -132,16 +132,16 @@ def test_api_real_target_blocked_when_preflight_unsuitable(client):
         app.dependency_overrides.pop(get_preflight, None)
 
 
-def test_api_fixture_origin_not_gated_by_preflight(client):
+def test_api_fixture_origin_not_gated_by_preflight(client, operator_client):
     # Fixture runs (local servers) must NOT require the external preflight.
     from artex.api.blackbox import get_preflight
     from artex.main import app
     from tests.test_operator_auth import _seed_accounts, _login
 
     _seed_accounts()
-    r = client.post("/assessments", json={"name": "pf2", "targets": [{"kind": "ip", "value": "127.0.0.1"}]})
+    r = operator_client.post("/assessments", json={"name": "pf2", "targets": [{"kind": "ip", "value": "127.0.0.1"}]})
     aid = r.json()["id"]
-    client.post(f"/assessments/{aid}/authorize", json={"approved_by": "o", "intensity": "validated"})
+    operator_client.post(f"/assessments/{aid}/authorize", json={"intensity": "validated"})
     h = _login(client, "operator", "op-pass-123")
 
     called = {"n": 0}
