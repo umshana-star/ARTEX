@@ -23,7 +23,7 @@ Phase 1 (foundation) is implemented and tested:
 - Pluggable AI providers (Claude API, Modal-hosted open-weight models) with a
   deterministic offline provider so the system runs and is testable with **no**
   external credentials
-- Test suite (`backend/tests`)
+- Test suite (`backend/tests`) — **233 tests**
 
 **Phase 2 (Public Attack-Surface Discovery)** is implemented and tested: a
 working discovery engine (DNS → ports → HTTP fingerprint → TLS → API docs →
@@ -64,8 +64,17 @@ stays the final authority), and reporting that clearly separates **real-target**
 from **fixture** findings. No external target has been contacted. See
 `docs/PHASE7.md`.
 
-Remaining work (retesting automation, Next.js dashboard, more framework parsers)
-is tracked in `docs/CHECKLIST.md`.
+**Phase 2 (security foundation + dashboard shell)** is implemented: assessment
+creation/authorization and discovery start are operator-only (identity from the
+session, never the request body), read routes require an authenticated account,
+login attempts are throttled, CORS is configured per origin, and the Next.js
+app shell with all ten sections lives in `web/`. Sections are honest
+"not built yet" states — no sample data. See `docs/AUDIT.md`,
+`docs/TRINITY_PLAN.md` and `docs/SECURITY.md`.
+
+Remaining work (section content, Trinity AI roles, evidence/traffic views,
+reports, settings, retesting automation, more framework parsers) is tracked in
+`docs/CHECKLIST.md`.
 
 ## Quickstart (backend, no credentials needed)
 
@@ -73,13 +82,31 @@ is tracked in `docs/CHECKLIST.md`.
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-pytest -q                 # runs against SQLite + offline AI provider
-uvicorn artex.main:app --reload
+pytest -q                 # 233 tests against SQLite + offline AI provider
+ARTEX_OPERATOR_USERNAME=operator ARTEX_OPERATOR_PASSWORD='change-me-now' \
+  uvicorn artex.main:app --reload
 # open http://127.0.0.1:8000/docs
 ```
 
+## Quickstart (web app)
+
+```bash
+cd web
+npm install
+# backend must be running on :8000 (see above)
+ARTEX_API_URL=http://127.0.0.1:8000 npm run dev
+# open http://localhost:3000 — sign in with the operator account
+```
+
+All API calls from the browser go to `/api/artex/*` on the web origin. A Next.js
+route handler proxies them to FastAPI, forwards the HttpOnly session cookie and
+removes the bearer token from the login response body. `npm run build` produces
+the production build.
+
 ## Key documents
 
+- `docs/AUDIT.md` — Phase 1 audit: real architecture, endpoints, gaps, test evidence
+- `docs/TRINITY_PLAN.md` — phased plan for the TRINITY product
 - `docs/ARCHITECTURE.md` — system architecture and module boundaries
 - `docs/BLACKBOX.md` — black-box application discovery from an authorized URL (no source upload)
 - `docs/PHASE7.md` — Phase 7 multi-framework intelligence & autonomous orchestrator (stage status)

@@ -41,9 +41,10 @@ rebuilding the platform. Enforced by `tests/test_registry.py`. Preserves the
 authorization core, budget guard, audit logging, and evidence-grounding rule
 unchanged.
 
-## ADR-0009 — Controlled-validation authorization gate (Phase 5) — PROPOSED
-**Status:** proposed, awaiting approval (no code written; `authorization.py`
-unmodified). **Decision:** replace the blanket mutating-action denial with
+## ADR-0009 — Controlled-validation authorization gate (Phase 5) — ACCEPTED
+**Status:** accepted and implemented (gate + operator auth + migrations are in
+`authorization.py`, `engines/validation/` and `api/operator.py`).
+**Decision:** replace the blanket mutating-action denial with
 mutation *allow-by-exception* — additional deny-by-default gates (explicit human
 `allow_controlled_writes` grant + an approved, isolated, **non-production
 TestEnvironment** + an ARTEX-created disposable test resource in it +
@@ -69,6 +70,36 @@ while the same code path runs live for operators. Every probe is still gated by
 the deterministic `authorize()` core and audited — the backend only performs an
 action after an allow decision. Sensitive-file checks record metadata only; the
 private body is never downloaded (evidence-grounding + data-minimization).
+
+## ADR-0010 — Session-derived operator identity and in-process login throttle
+**Decision:** Privileged routes derive the actor from the server-side session;
+the request body cannot name the approver. Failed logins are counted per
+`username|client-IP` in process memory, with a configurable window and lockout.
+**Rationale:** approval must be attributable to a real authenticated human, so
+`approved_by` cannot be client input. A shared store is unnecessary for a
+single-operator deployment; the in-process counter is simple and cannot leak
+credentials. **Consequence:** with multiple API workers each worker keeps its
+own counter. Deploy one worker behind a rate-limiting proxy, or move the counter
+to the database when the operator model grows.
+
+## ADR-0011 — No Redis; request-scoped discovery and orchestration
+**Decision:** Redis is removed from configuration, Compose and documentation
+instead of being adopted. Discovery and the orchestrator run inside the HTTP
+request; scans are bounded by timeouts and scope.
+**Rationale:** nothing in the codebase read or wrote Redis, so an unused service
+in the default Compose stack was a liability, not a capability. A queue becomes
+worth adding only when runs outlive a request (Phase 3+), and then it needs
+idempotency, retries and cancellation designed together.
+
+## ADR-0012 — Same-origin proxy for the web app's API traffic
+**Decision:** The browser calls `/api/artex/*` on the Next.js origin; a route
+handler forwards to FastAPI, forwards `Set-Cookie`, and strips the bearer token
+from the login response.
+**Rationale:** keeps the session cookie HttpOnly and first-party (SameSite),
+so CORS stays closed by default and no token is reachable from JavaScript.
+**Consequence:** the web tier must be able to reach the API; the API must trust
+forwarded cookies. `ARTEX_CORS_ORIGINS` is only needed for direct browser
+clients.
 
 ## ADR-0006 — Every finding carries evidence refs + confidence
 **Decision:** A `Finding` without `evidence_refs` cannot be `verified`.

@@ -25,6 +25,30 @@ ARTEX recognises **one designated operator account**. Identity is established
   seed the operator on first startup; rotate the password after first login.
   Sessions expire after `ARTEX_SESSION_TTL_MINUTES` (default 720).
 
+## Gated routes (Phase 2)
+
+- **Operator-only:** assessment create, assessment authorize, discovery start,
+  discovery ASRI analyze, `/ai/compare`, orchestrate, black-box, access-control
+  analyze, and all existing operator routes.
+- **Authenticated account (reviewer read role):** assessment list/detail,
+  scope-check, discovery job list/detail/assets/findings, `/ai/models`.
+- **Public:** `/health` and `/operator/login` only.
+- `POST /assessments/{id}/authorize` no longer accepts `approved_by`; the field is
+  forbidden (422) and the server stores `operator:<username>` plus the operator id.
+
+## Login throttling and CORS
+
+- Failed logins are counted per `username + client IP`. After
+  `ARTEX_LOGIN_MAX_ATTEMPTS` (default 5) inside
+  `ARTEX_LOGIN_WINDOW_SECONDS` (default 300), further attempts return `429` with
+  `Retry-After` for `ARTEX_LOGIN_LOCKOUT_SECONDS` (default 300). A successful
+  login clears the counter. Counters are in-process: with multiple API workers,
+  each worker keeps its own counter. Use one worker behind a rate-limiting proxy
+  if you need a global limit.
+- CORS is opt-in per origin via `ARTEX_CORS_ORIGINS` (comma-separated, default
+  `http://localhost:3000`). Credentials are allowed only for those origins. The
+  production web app uses a same-origin proxy, so the list can be empty there.
+
 ## Privileged endpoints
 
 All of these require the authenticated operator and write an immutable
@@ -66,8 +90,10 @@ the gate still independently re-validates **every** write.
 
 ## Regression coverage
 
-`backend/tests/test_operator_auth.py` asserts: unauthenticated approval/grant
-rejected, client `operator_id`/approval-field spoofing rejected, non-operator
-identity rejected, no-session (AI/engine) access rejected, revoked and expired
-sessions rejected, server-derived `approved_by`, valid operator setup enabling a
-controlled write, and production-read-only still enforced end-to-end.
+`backend/tests/test_security_gates.py` asserts the Phase 2 gate matrix: every
+route rejected without a session (401), reviewer accounts allowed on reads but
+rejected on writes (403), operator allowed on writes, `approved_by` spoofing
+rejected (422), audit rows written, and login throttling locking out after 5
+failures. `test_operator_auth.py` covers unauthenticated approval/grant,
+client-side `operator_id` spoofing, revoked and expired sessions,
+server-derived `approved_by`, and production-read-only end-to-end.
