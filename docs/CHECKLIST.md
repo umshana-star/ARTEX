@@ -180,13 +180,34 @@ Legend: ✅ done · 🟡 scaffolded (interface + partial impl) · ⬜ not starte
   drawer, design-system components, same-origin API proxy
 - ✅ All 10 sections routed with real headings and honest "not built yet" states
 - ✅ 233 tests pass; `next build` passes
-- ⬜ Section content (Overview data, assets graph, findings, traffic, reports, settings)
-- ⬜ Trinity AI planner/worker/verifier, operations and agents views
 - ⬜ Docker Compose application images + clean-install test
+
+## TRINITY Phase 3 — product read API + two live pages  ✅ IMPLEMENTED
+- ✅ `GET /api/overview`: runs, authorized targets, assets, findings by severity,
+  verified/unverified, recent activity, latest reports, health (no worker field:
+  no worker registry exists)
+- ✅ `GET /api/targets`, `/api/targets/{id}`: scope status, authorization record,
+  last activity, assets
+- ✅ `GET /api/assets`, `/api/assets/{id}`, `/api/assets/graph`: filters, sort,
+  pagination, totals, derived target→asset graph (capped)
+- ✅ `GET /api/findings`, `/api/findings/{id}`, `/api/activity`, `/api/reports`
+- ✅ Session required; reviewer and operator may read; 401/403 tested per route
+- ✅ One error shape `{error: {code, message}}`; path/query validation
+- ✅ `assets.discovered_at` column + migration `0003`
+- ✅ Overview page on real data: stat cards, severity bars, activity, health,
+  start-assessment modal (creates a real draft via `POST /assessments`)
+- ✅ Targets & Assets page: searchable/sortable/paginated table, graph tab with
+  pan/zoom and node detail panel, target and asset detail routes
+- ✅ End-to-end script (`backend/scripts/e2e_phase3.py`), 31 checks, local only
+- ✅ 260 tests pass; `next build` passes
+- ⬜ Findings, Reports, Activity and Settings pages (API exists, pages do not)
+- ⬜ Stored report records (list is derived from access-control findings)
+- ⬜ Worker registry and persisted graph topology
 
 ## Dashboard (frontend)
 - ✅ Next.js scaffold + app shell
-- ⬜ Overview, Assets, Exposure map, Private API inventory
+- ✅ Overview and Targets & Assets on real data
+- ⬜ Exposure map, Private API inventory
 - ⬜ Attack-path graph, Findings, Evidence viewer, Remediation, Retest
 - ⬜ AI Model Intelligence page (models, GPU, routing, benchmarks, agreement)
 - ⬜ Usage / GPU cost monitoring, Audit history
