@@ -183,17 +183,17 @@ def test_scope_enforcement_preserved_for_personas(server, monkeypatch):
     assert all("evil.test" not in h for (h, _t) in server.auth_hits)
 
 
-def test_api_multipersona_run(client, server, monkeypatch):
+def test_api_multipersona_run(client, operator_client, server, monkeypatch):
     from tests.test_operator_auth import _seed_accounts, _login
     port = server.server_address[1]
     monkeypatch.setenv("BB_USER_A", "A-TOK")
     monkeypatch.setenv("BB_ADMIN", "ADMIN-TOK")
     _seed_accounts()
-    r = client.post("/assessments", json={"name": "bbp",
+    r = operator_client.post("/assessments", json={"name": "bbp",
                     "targets": [{"kind": "ip", "value": "127.0.0.1"}]})
     aid = r.json()["id"]
-    client.post(f"/assessments/{aid}/authorize",
-                json={"approved_by": "o", "intensity": "validated"})
+    operator_client.post(f"/assessments/{aid}/authorize",
+                     json={"intensity": "validated"})
     h = _login(client, "operator", "op-pass-123")
     resp = client.post(f"/assessments/{aid}/blackbox", headers=h, json={
         "base_url": f"http://127.0.0.1:{port}/", "origin": "fixture", "allow_http": True,
