@@ -9,6 +9,9 @@ Scope of this document: the code and tests that exist **today**. It does not
 describe the target product as if it were built. The target product is covered
 separately in `docs/TRINITY_PLAN.md`.
 
+> **Note (Phase 2):** sections 1–9 describe the code **before** Phase 2. Section
+> 10 lists the findings that are now fixed and the ones that stay open.
+
 ## 1. Method and evidence
 
 Commands run in `/workspace/chats/ebcc9d2bb3a8019d4b4da177/backend` on
@@ -301,3 +304,33 @@ product API. Gaps:
 
 The architecture is a good base. The plan in `docs/TRINITY_PLAN.md` keeps it and
 adds a thin product API and a Next.js client without replacing working modules.
+
+## 10. Phase 2 status update (2026-12-10)
+
+This audit is a snapshot of the code before Phase 2. The following findings were
+fixed in Phase 2 (branch `trinity/phase-2-foundation`):
+
+- Ten open routes are now gated: assessment create/authorize, discovery start,
+discovery analyze and `/ai/compare` are operator-only; assessment/asset/finding
+reads and `/ai/models` need any authenticated account. Tests cover 401 and 403
+per route (`backend/tests/test_security_gates.py`).
+- `approved_by` is derived from the session; the request field is forbidden (422).
+- Login throttling (429 + `Retry-After`) and a configurable CORS policy are in place.
+- `engines/public_surface.py` (dead placeholder) was deleted.
+- Redis was removed from config, `.env.example`, Compose and docs (nothing used it).
+- A root `.gitignore` exists.
+- The documentation now matches the code (architecture, migrations, ADR-0009
+status, test counts).
+- A Next.js app shell (`web/`) exists with login, the ten routed sections and a
+same-origin API proxy. Sections show honest "not built yet" states.
+
+Test evidence after Phase 2, from a fresh clone of this branch:
+
+```
+233 passed in 55.78s
+```
+
+Still open after Phase 2 (unchanged by this work): `ModelCall` persistence,
+stored black-box runs and HTTP exchanges, verification/retest records, aggregate
+endpoints, field-level evidence encryption, Postgres driver, CI, application
+container images, and all section content.
