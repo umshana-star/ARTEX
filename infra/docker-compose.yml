@@ -1,5 +1,6 @@
-# Local dev dependencies for ARTEX: Postgres (pgvector) + Redis.
-# The backend also runs fine against SQLite with no containers (default).
+# Local dev dependencies for ARTEX: Postgres (pgvector) only.
+# The backend runs fine against SQLite with no containers (default).
+# Redis was removed: nothing in the codebase consumed it.
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -11,11 +12,6 @@ services:
       - "5432:5432"
     volumes:
       - artex_pg:/var/lib/postgresql/data
-
-  redis:
-    image: redis:7
-    ports:
-      - "6379:6379"
 
 volumes:
   artex_pg:
