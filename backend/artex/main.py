@@ -16,6 +16,7 @@ from .api import accesscontrol as accesscontrol_api
 from .api import blackbox as blackbox_api
 from .api import discovery as discovery_api
 from .api import operator as operator_api
+from .api import phase4 as phase4_api
 from .api import product as product_api
 from .config import get_settings
 from .db import SessionLocal, init_db
@@ -76,13 +77,22 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_request: Request, exc: RequestValidationError):
-        first = exc.errors()[0] if exc.errors() else {}
+        errors = exc.errors()
+        first = errors[0] if errors else {}
         loc = ".".join(str(part) for part in first.get("loc", []))
         message = f"invalid request: {loc or 'body'}"
+        fields = {
+            ".".join(str(p) for p in e.get("loc", []) if p != "body") or "body":
+            str(e.get("msg", "invalid value"))
+            for e in errors
+        }
+        # `ctx` may hold exception objects; keep only JSON-safe parts.
+        detail = [{k: e.get(k) for k in ("loc", "msg", "type")} for e in errors]
         return JSONResponse(
             status_code=422,
             content={"error": {"code": "validation_error", "message": message},
-                     "detail": exc.errors()},
+                     "fields": fields,
+                     "detail": detail},
         )
 
     @app.get("/health", tags=["meta"])
@@ -96,6 +106,7 @@ def create_app() -> FastAPI:
     app.include_router(accesscontrol_api.router)
     app.include_router(blackbox_api.router)
     app.include_router(product_api.router)
+    app.include_router(phase4_api.router)
     return app
 
 

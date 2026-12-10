@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     operator_password: str | None = None            # bootstrap only; rotate after first login
     session_ttl_minutes: int = 720                  # server-side session lifetime
 
+    # Key material for write-only secret settings (AES-GCM). If unset, a local
+    # 0600 key file is generated so secrets are never stored in plaintext.
+    evidence_key: str | None = None
+    secret_key_file: str = ".artex-secret.key"
+
     # Login throttling (per username + client IP).
     login_max_attempts: int = 5
     login_window_seconds: int = 300

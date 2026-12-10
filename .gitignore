@@ -34,3 +34,7 @@ coverage/
 Thumbs.db
 .idea/
 .vscode/
+
+# Local AES-GCM key file (dev only)
+backend/.artex-secret.key
+.artex-secret.key
