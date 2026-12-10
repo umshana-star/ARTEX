@@ -1,13 +1,26 @@
-"""End-to-end API tests via FastAPI TestClient (offline, SQLite)."""
+"""End-to-end API tests via FastAPI TestClient (offline, SQLite).
+
+Assessment create/authorize, discovery start and AI compare are operator-only.
+Read endpoints accept any authenticated account (reviewer role).
+"""
 from __future__ import annotations
 
 
-def test_health(client):
+def test_health_public(client):
     r = client.get("/health")
     assert r.status_code == 200 and r.json()["status"] == "ok"
 
 
-def test_assessment_lifecycle_and_scope_gate(client):
+def test_assessment_routes_require_authentication(client):
+    assert client.post("/assessments", json={"name": "x", "targets": []}).status_code == 401
+    assert client.get("/assessments").status_code == 401
+    assert client.get("/assessments/does-not-exist").status_code == 401
+    assert client.post("/assessments/x/authorize", json={"intensity": "safe"}).status_code == 401
+    assert client.post("/assessments/x/scope-check", json={"target": "example.com"}).status_code == 401
+
+
+def test_assessment_lifecycle_and_scope_gate(operator_client):
+    client = operator_client
     # Create with scope.
     r = client.post(
         "/assessments",
@@ -21,11 +34,8 @@ def test_assessment_lifecycle_and_scope_gate(client):
     r = client.post(f"/assessments/{aid}/scope-check", json={"target": "api.example.com"})
     assert r.status_code == 200 and r.json()["allowed"] is False
 
-    # Authorize.
-    r = client.post(
-        f"/assessments/{aid}/authorize",
-        json={"approved_by": "owner@example.com", "intensity": "safe"},
-    )
+    # Authorize (identity is server-derived).
+    r = client.post(f"/assessments/{aid}/authorize", json={"intensity": "safe"})
     assert r.status_code == 200 and r.json()["authorized"] is True
 
     # In-scope now allowed.
@@ -44,17 +54,18 @@ def test_assessment_lifecycle_and_scope_gate(client):
     assert r.json()["allowed"] is False
 
 
-def test_cannot_authorize_empty_scope(client):
+def test_cannot_authorize_empty_scope(operator_client):
+    client = operator_client
     r = client.post("/assessments", json={"name": "no scope", "targets": []})
     aid = r.json()["id"]
-    r = client.post(
-        f"/assessments/{aid}/authorize", json={"approved_by": "o", "intensity": "safe"}
-    )
+    r = client.post(f"/assessments/{aid}/authorize", json={"intensity": "safe"})
     assert r.status_code == 400
 
 
-def test_ai_models_status(client):
-    r = client.get("/ai/models")
+def test_ai_models_status_requires_session(client, operator_client, reviewer_client):
+    assert client.get("/ai/models").status_code == 401
+    assert reviewer_client.get("/ai/models").status_code == 200
+    r = operator_client.get("/ai/models")
     assert r.status_code == 200
     body = r.json()
     assert body["ai_mode"] == "offline"
@@ -62,8 +73,10 @@ def test_ai_models_status(client):
     assert "no abliterated" in body["roles"]["research"]["policy"]
 
 
-def test_ai_compare_needs_evidence(client):
-    r = client.post("/ai/compare", json={"hypothesis": "IDOR on /orders/{id}", "evidence": []})
+def test_ai_compare_requires_operator(operator_client, reviewer_client):
+    payload = {"hypothesis": "IDOR on /orders/{id}", "evidence": []}
+    assert reviewer_client.post("/ai/compare", json=payload).status_code == 403
+    r = operator_client.post("/ai/compare", json=payload)
     assert r.status_code == 200
     body = r.json()
     assert body["verdict"] == "needs_evidence"
