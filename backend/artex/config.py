@@ -20,7 +20,11 @@ class Settings(BaseSettings):
 
     env: Literal["dev", "test", "prod"] = "dev"
     database_url: str = "sqlite:///./artex.db"
-    redis_url: str = "redis://localhost:6379/0"
+
+    # Browser origins allowed to call the API directly (comma-separated).
+    # Default: the local web app only. The production web app proxies same-origin,
+    # so this list can stay empty there.
+    cors_origins: str = "http://localhost:3000"
 
     # AI layer
     ai_mode: Literal["offline", "auto"] = "offline"
@@ -43,6 +47,15 @@ class Settings(BaseSettings):
     operator_username: str | None = None
     operator_password: str | None = None            # bootstrap only; rotate after first login
     session_ttl_minutes: int = 720                  # server-side session lifetime
+
+    # Login throttling (per username + client IP).
+    login_max_attempts: int = 5
+    login_window_seconds: int = 300
+    login_lockout_seconds: int = 300
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
 
 @lru_cache

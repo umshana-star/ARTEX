@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from . import __version__
 from .api import ai as ai_api
@@ -39,6 +40,18 @@ def create_app() -> FastAPI:
         description="Authorized application-security assessment platform (ASRI multi-model core).",
         lifespan=lifespan,
     )
+
+    # Browser CORS is opt-in per origin. The web app normally uses a same-origin
+    # proxy, so the default list (local dev) is all that is needed.
+    origins = get_settings().cors_origin_list
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
 
     @app.get("/health", tags=["meta"])
     def health() -> dict:
