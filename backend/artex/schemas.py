@@ -12,7 +12,13 @@ class TargetIn(BaseModel):
 
 
 class AuthorizationIn(BaseModel):
-    approved_by: str
+    """Operator-supplied authorization details.
+
+    `approved_by` is never accepted from the client: the server derives it from
+    the authenticated operator session (see api/assessments.py).
+    """
+    model_config = {"extra": "forbid"}
+
     intensity: str = Field(default="safe", pattern="^(passive|safe|validated)$")
     expires_at: dt.datetime | None = None
     notes: str = ""

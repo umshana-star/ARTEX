@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from ..auth.deps import current_account, require_operator
 from ..auth.service import COOKIE_NAME, login as svc_login, revoke as svc_revoke
+from ..auth.throttle import get_login_throttle
 from ..authorization import ScopeEntry, in_scope
 from ..config import get_settings
 from ..db import get_session
@@ -82,12 +83,25 @@ def _assessment_scope(a: Assessment) -> list[ScopeEntry]:
 # ---- authentication -------------------------------------------------------
 
 @router.post("/operator/login")
-def login(payload: LoginIn, response: Response, session: Session = Depends(get_session)):
+def login(payload: LoginIn, request: Request, response: Response,
+          session: Session = Depends(get_session)):
     s = get_settings()
+    throttle = get_login_throttle()
+    client_ip = request.client.host if request.client else "unknown"
+    key = f"{payload.username.strip().lower()}|{client_ip}"
+
+    retry_after = throttle.retry_after(key)
+    if retry_after:
+        raise HTTPException(status_code=429,
+                            detail="too many login attempts; try again later",
+                            headers={"Retry-After": str(retry_after)})
+
     token = svc_login(session, payload.username, payload.password,
                       ttl_minutes=s.session_ttl_minutes)
     if token is None:
+        throttle.fail(key)
         raise HTTPException(status_code=401, detail="invalid credentials")
+    throttle.reset(key)
     response.set_cookie(COOKIE_NAME, token, httponly=True, samesite="strict",
                         max_age=s.session_ttl_minutes * 60)
     return {"token": token, "token_type": "bearer", "expires_in": s.session_ttl_minutes * 60}
