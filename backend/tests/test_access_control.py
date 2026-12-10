@@ -117,10 +117,10 @@ def test_persist_and_report_and_html(vuln_root):
         s.close()
 
 
-def test_api_analyze_requires_operator_and_reports(client, vuln_root):
+def test_api_analyze_requires_operator_and_reports(client, operator_client, vuln_root):
     from tests.test_operator_auth import _seed_accounts, _login, _new_assessment
     _seed_accounts()
-    aid = _new_assessment(client, name="ac-api")
+    aid = _new_assessment(operator_client, name="ac-api")
 
     # unauthenticated analyze -> 401
     r = client.post(f"/assessments/{aid}/access-control/analyze",
@@ -138,10 +138,10 @@ def test_api_analyze_requires_operator_and_reports(client, vuln_root):
     assert html.status_code == 200 and "text/html" in html.headers["content-type"]
 
 
-def test_api_rejects_extra_fields_and_bad_root(client, vuln_root):
+def test_api_rejects_extra_fields_and_bad_root(client, operator_client, vuln_root):
     from tests.test_operator_auth import _seed_accounts, _login, _new_assessment
     _seed_accounts()
-    aid = _new_assessment(client, name="ac-api2")
+    aid = _new_assessment(operator_client, name="ac-api2")
     h = _login(client, "operator", "op-pass-123")
     # extra field rejected
     r = client.post(f"/assessments/{aid}/access-control/analyze",
