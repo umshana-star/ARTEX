@@ -228,10 +228,18 @@ class Finding(Base):
     confidence: Mapped[Confidence] = mapped_column(Enum(Confidence), default=Confidence.unknown)
     remediation: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # Phase 4: an explicit human decision, separate from `confidence` (which the
+    # engines still write). Backfilled as unverified for existing rows.
+    verification_status: Mapped[str] = mapped_column(String(16), default="unverified")
+    verified_by: Mapped[str] = mapped_column(String(200), default="")
+    verified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     assessment: Mapped[Assessment] = relationship(back_populates="findings")
     asset: Mapped[Asset | None] = relationship(back_populates="findings")
     evidence: Mapped[list["Evidence"]] = relationship(
+        back_populates="finding", cascade="all, delete-orphan"
+    )
+    retests: Mapped[list["RetestAttempt"]] = relationship(
         back_populates="finding", cascade="all, delete-orphan"
     )
 
@@ -311,6 +319,67 @@ class OperatorSession(Base):
     expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked: Mapped[bool] = mapped_column(Integer, default=0)
+
+
+class RetestAttempt(Base):
+    """One requested retest of a finding. Result starts as pending."""
+    __tablename__ = "retest_attempts"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id"))
+    requested_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    requested_by: Mapped[str] = mapped_column(String(200), default="")
+    result: Mapped[str] = mapped_column(String(16), default="pending")  # pending|passed|failed
+    completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+
+    finding: Mapped[Finding] = relationship(back_populates="retests")
+
+
+class Report(Base):
+    """A generated report. Content is stored so the list is not derived."""
+    __tablename__ = "reports"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    assessment_id: Mapped[str] = mapped_column(ForeignKey("assessments.id"))
+    type: Mapped[str] = mapped_column(String(32), default="access_control")
+    target: Mapped[str] = mapped_column(String(300), default="")
+    generated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    generated_by: Mapped[str] = mapped_column(String(200), default="")
+    format: Mapped[str] = mapped_column(String(32), default="html+json")
+    content_html: Mapped[str] = mapped_column(Text, default="")
+    content_json: Mapped[str] = mapped_column(Text, default="")
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class AppSetting(Base):
+    """One JSON document per settings group (safe values only)."""
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_by: Mapped[str] = mapped_column(String(200), default="")
+
+
+class SecretSetting(Base):
+    """Write-only secret: AES-GCM ciphertext plus a masked hint. Never returned."""
+    __tablename__ = "secret_settings"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ciphertext: Mapped[str] = mapped_column(Text, default="")
+    hint: Mapped[str] = mapped_column(String(16), default="")
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_by: Mapped[str] = mapped_column(String(200), default="")
+
+
+class BudgetState(Base):
+    """Persisted spend counter per UTC month, so a restart does not reset it."""
+    __tablename__ = "budget_state"
+
+    month: Mapped[str] = mapped_column(String(7), primary_key=True)  # YYYY-MM
+    spent_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class AuditEvent(Base):
