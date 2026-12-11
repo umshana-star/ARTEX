@@ -55,6 +55,11 @@ class HttpResult:
     content_length: int | None = None
     body_prefix_sha256: str | None = None
     error: str | None = None
+    # Phase 6 capture: what was sent and what came back, for the traffic row.
+    method: str = "GET"
+    request_headers: dict = field(default_factory=dict)
+    request_body: str | None = None
+    response_body: str | None = None
 
 
 @dataclass
@@ -81,6 +86,12 @@ class PathResult:
     protected: bool = False     # 401/403 (exists but access-controlled)
     body_prefix_sha256: str | None = None
     error: str | None = None
+    # Phase 6 capture: request and response material for the traffic row.
+    method: str = "GET"
+    request_headers: dict = field(default_factory=dict)
+    request_body: str | None = None
+    response_headers: dict = field(default_factory=dict)
+    response_body: str | None = None
 
 
 # ---- rate limiting --------------------------------------------------------
@@ -206,6 +217,10 @@ class LiveProbeBackend:
                     content_type=headers.get("content-type"),
                     content_length=int(headers["content-length"]) if "content-length" in headers else None,
                     body_prefix_sha256=hashlib.sha256(body.encode(errors="ignore")).hexdigest(),
+                    method=r.request.method,
+                    request_headers={k.lower(): v for k, v in r.request.headers.items()},
+                    request_body=r.request.content.decode("utf-8", errors="replace") or None,
+                    response_body=r.text,
                 )
         except Exception as exc:  # noqa: BLE001
             return HttpResult(url=url, ok=False, error=str(exc))
@@ -245,6 +260,11 @@ class LiveProbeBackend:
                     content_length=int(headers["content-length"]) if "content-length" in headers else len(prefix),
                     present=present, protected=protected,
                     body_prefix_sha256=hashlib.sha256(prefix).hexdigest() if present else None,
+                    method=r.request.method,
+                    request_headers={k.lower(): v for k, v in r.request.headers.items()},
+                    request_body=r.request.content.decode("utf-8", errors="replace") or None,
+                    response_headers=headers,
+                    response_body=r.text,
                 )
         except Exception as exc:  # noqa: BLE001
             return PathResult(url=url, ok=False, error=str(exc))
@@ -294,6 +314,10 @@ class SyntheticProbeBackend:
             content_length=resp.get("content_length"),
             body_prefix_sha256=hashlib.sha256(
                 (resp.get("body_prefix", "")).encode()).hexdigest(),
+            method=resp.get("method", "GET"),
+            request_headers=resp.get("request_headers", {}),
+            request_body=resp.get("request_body"),
+            response_body=resp.get("response_body", resp.get("body_prefix")),
         )
 
     def tls_info(self, host: str, port: int, timeout: float) -> TlsResult:
@@ -318,6 +342,11 @@ class SyntheticProbeBackend:
             present=present, protected=protected,
             body_prefix_sha256=hashlib.sha256(
                 resp.get("body_prefix", "").encode()).hexdigest() if present else None,
+            method=resp.get("method", "GET"),
+            request_headers=resp.get("request_headers", {}),
+            request_body=resp.get("request_body"),
+            response_headers=resp.get("response_headers", {}),
+            response_body=resp.get("response_body"),
         )
 
     def _lookup(self, url: str, section: str):
