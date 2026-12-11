@@ -25,6 +25,8 @@ export type ReportItem = {
   target: string | null;
   created_at: string | null;
   format: string;
+  generated_by?: string;
+  summary?: Record<string, unknown>;
   download_url: string;
   json_url: string;
 };
@@ -122,6 +124,9 @@ export type FindingItem = {
   severity: string;
   confidence: string;
   verified: boolean;
+  verification_status: "unverified" | "confirmed" | "rejected";
+  verified_by: string;
+  verified_at: string | null;
   engine: string;
   asset_id: string | null;
   asset_value: string | null;
