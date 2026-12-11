@@ -71,6 +71,26 @@ def start_discovery(
         detail={"operator_id": operator.id, "job_id": job.id,
                 "intensity_cap": params.intensity_cap}))
     session.commit()
+
+    # Phase 5: a synchronous run also leaves a job record, so the Operations
+    # page shows one timeline for both sync and background runs.
+    import datetime as _dt
+
+    from ..runtime import jobs as runtime
+
+    record = runtime.create_job(
+        session, job_type="discovery", assessment_id=a.id,
+        target=a.targets[0].value if a.targets else "",
+        params={"mode": "sync"}, actor=f"operator:{operator.username}")
+    record.state = "completed"
+    record.progress = 100
+    record.started_at = job.started_at
+    record.finished_at = _dt.datetime.now(_dt.timezone.utc)
+    record.progress_detail = "completed in the request"
+    record.result = {"discovery_job_id": job.id, "stats": job.stats}
+    runtime.add_step(session, record, role="worker", name="discovery (sync)",
+                     detail={"engine_job": job.id, "stats": job.stats})
+    session.commit()
     return job
 
 
