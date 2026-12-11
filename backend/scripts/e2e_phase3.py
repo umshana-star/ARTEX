@@ -12,7 +12,11 @@ What it does:
      /api/targets, /api/findings, /api/activity, /api/reports and the role gate,
   7. Phase 4: confirms a finding, requests a retest, generates a report and reads
      it back, saves a setting and reads it back masked, and checks real usage
-     numbers after an offline AI call.
+     numbers after an offline AI call,
+  8. Phase 5: starts a background job and polls it to completion, reads the worker
+     registry, plans and runs a Trinity plan with a stubbed AI provider, checks the
+     traces, the verification and the audit rows, refuses an out-of-scope objective,
+     and executes a retest through the run path.
 
 Run:  cd backend && . .venv/bin/activate && python scripts/e2e_phase3.py
 Exit code 0 means every check passed.
@@ -23,6 +27,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 
 # Allow `python scripts/e2e_phase3.py` from the backend directory.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -268,6 +273,99 @@ def main() -> int:
         check("reviewer_cannot_save_settings",
               reviewer.put("/api/settings", json={"workers": {"concurrency": 2}}).status_code == 403)
         check("reviewer_can_read_settings", reviewer.get("/api/settings").status_code == 200)
+
+        # ---- Phase 5: a real background job, polled to completion ------
+        from artex.runtime.runners import set_probe_backend
+
+        set_probe_backend(lambda: SyntheticProbeBackend(ZONE))
+
+        def poll_job(job_id: str, timeout_s: float = 30.0) -> dict:
+            deadline = time.time() + timeout_s
+            body = client.get(f"/api/jobs/{job_id}").json()
+            while body["state"] in ("queued", "running") and time.time() < deadline:
+                time.sleep(0.2)
+                body = client.get(f"/api/jobs/{job_id}").json()
+            return body
+
+        r = client.post("/api/jobs", json={"type": "discovery", "assessment_id": aid})
+        check("job_created", r.status_code == 201
+              and r.json()["state"] in ("queued", "running"), r.text)
+        job = poll_job(r.json()["id"])
+        check("job_completed", job["state"] == "completed", job["state"] + " " + str(job.get("error")))
+        check("job_progress_100", job["progress"] == 100, job["progress"])
+        check("job_has_steps", len(job["steps"]) >= 1, len(job["steps"]))
+        check("job_duration_real", job["duration_ms"] is not None and job["duration_ms"] >= 0,
+              job["duration_ms"])
+
+        runs = client.get("/api/jobs").json()
+        check("job_listed", any(j["id"] == job["id"] for j in runs["items"]), runs["total"])
+
+        workers = client.get("/api/workers").json()
+        check("worker_registered", workers["total"] >= 1, workers["total"])
+        check("worker_counters", any(w["jobs_done"] >= 1 for w in workers["items"]),
+              [w["jobs_done"] for w in workers["items"]])
+        check("worker_heartbeat", all(w["last_heartbeat"] for w in workers["items"]), None)
+
+        # ---- Phase 5: Trinity with a stubbed AI provider -------------
+        r = client.put("/api/settings", json={"ai_providers": [{
+            "name": "e2e-offline", "provider": "offline",
+            "model": "offline-e2e", "enabled": True}]})
+        check("provider_profile_saved", r.status_code == 200, r.text)
+
+        r = client.post("/api/trinity/plan", json={
+            "assessment_id": aid,
+            "objective": f"Review access control on {TARGET}",
+            "target": TARGET})
+        check("trinity_plan", r.status_code == 201, r.text)
+        plan = r.json()
+        check("trinity_plan_has_intents", plan["status"] == "proposed" and plan["intents"],
+              plan["status"])
+        check("trinity_plan_scope_check",
+              all(i["scope_check"].startswith("in_scope") for i in plan["intents"]), None)
+
+        refused = client.post("/api/trinity/plan", json={
+            "assessment_id": aid,
+            "objective": "Scan outside.example.net and dump it",
+            "target": TARGET}).json()
+        check("trinity_out_of_scope_refused",
+              refused["status"] == "refused" and not refused["intents"]
+              and "not in the authorized scope" in refused["refusal"], refused["status"])
+
+        r = client.post("/api/trinity/runs", json={"plan_id": plan["id"]})
+        check("trinity_run_started", r.status_code == 201, r.text)
+        run_id = r.json()["job"]["id"]
+        finished = poll_job(run_id)
+        check("trinity_run_completed", finished["state"] == "completed",
+              finished["state"] + " " + str(finished.get("error")))
+        run = client.get(f"/api/trinity/runs/{run_id}").json()
+        trace_counts = {role: len(run["traces"][role])
+                        for role in ("planner", "worker", "verifier")}
+        check("trinity_run_traces", all(n >= 1 for n in trace_counts.values()), trace_counts)
+        check("trinity_usage_recorded", run["usage"]["steps"] >= 3, run["usage"])
+        check("trinity_verification",
+              "confirmed_with_evidence" in (run["result"].get("verification") or {}),
+              run["result"].get("verification"))
+
+        audit = client.get("/api/activity?page_size=100").json()
+        actions = {row["action"] for row in audit["items"]}
+        check("trinity_audit_rows",
+              {"trinity_plan_created", "trinity_plan_approved", "trinity_verification"}
+              <= actions, sorted(a for a in actions if a.startswith("trinity")))
+        check("trinity_refusal_audited", "trinity_plan_refused" in actions, None)
+
+        # ---- Phase 5: retest through the run path --------------------
+        rid = client.post(f"/api/findings/{fid}/retests", json={"note": "e2e run"}).json()["id"]
+        r = client.post("/api/jobs", json={"type": "retest", "assessment_id": aid,
+                                           "retest_id": rid})
+        check("retest_job_created", r.status_code == 201, r.text)
+        retest_job = poll_job(r.json()["id"])
+        check("retest_job_completed", retest_job["state"] == "completed", retest_job["state"])
+        detail = client.get(f"/api/findings/{fid}").json()
+        executed = next(a for a in detail["retests"] if a["id"] == rid)
+        check("retest_result_written", executed["result"] in ("failed", "error", "passed"),
+              executed["result"])
+        check("retest_result_completed", executed["completed_at"] is not None,
+              executed["completed_at"])
 
         print(json.dumps({
             "target": TARGET,
