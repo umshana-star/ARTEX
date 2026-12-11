@@ -46,6 +46,8 @@ from artex.engines.discovery import SyntheticProbeBackend  # noqa: E402
 from artex.main import app  # noqa: E402
 
 TARGET = "phase3.local.test"
+E2E_SECRET_TOKEN = "sk-live-E2E-PHASE6-SECRET"
+E2E_SECRET_COOKIE = "E2E-PHASE6-COOKIE"
 OPERATOR = ("e2e-operator", "e2e-pass-12345")
 REVIEWER = ("e2e-reviewer", "e2e-review-pass")
 
@@ -69,7 +71,19 @@ ZONE = {
         TARGET: {
             "addresses": ["127.0.0.1"],
             "ports": [443],
-            "http": {"status": 200, "headers": {"Server": "e2e-synthetic"}},
+            "http": {
+                "status": 200,
+                "headers": {"Server": "e2e-synthetic", "Content-Type": "text/html",
+                            "Set-Cookie": f"session={E2E_SECRET_COOKIE}"},
+                "request_headers": {"Authorization": f"Bearer {E2E_SECRET_TOKEN}",
+                                    "Cookie": f"session={E2E_SECRET_COOKIE}"},
+                "request_body": f'{{"api_key": "{E2E_SECRET_TOKEN}"}}',
+                "response_body": f"<html><title>e2e</title>token {E2E_SECRET_TOKEN}</html>",
+            },
+            "paths": {
+                "/.env": {"status": 200, "content_type": "text/plain",
+                          "response_body": "DB_PASSWORD=e2e-not-a-real-secret"},
+            },
             "tls": {"protocol": "TLSv1.3", "cipher": "TLS_AES_256_GCM_SHA384",
                     "issuer": "E2E Test CA", "subject": TARGET, "not_after": "2030-01-01"},
         }
@@ -352,6 +366,75 @@ def main() -> int:
               {"trinity_plan_created", "trinity_plan_approved", "trinity_verification"}
               <= actions, sorted(a for a in actions if a.startswith("trinity")))
         check("trinity_refusal_audited", "trinity_plan_refused" in actions, None)
+
+        # ---- Phase 6: HTTP exchanges, redaction, encryption ----------
+        import sqlite3
+
+        traffic = client.get(f"/api/traffic?assessment_id={aid}&page_size=100").json()
+        check("traffic_rows_stored", traffic["total"] >= 3, traffic["total"])
+        run_total = client.get(f"/api/traffic?run={job['id']}").json()["total"]
+        check("traffic_run_filter",
+              2 <= run_total <= traffic["total"], run_total)
+        check("traffic_search",
+              client.get(f"/api/traffic?assessment_id={aid}&q=.env").json()["total"] == 1, None)
+        check("traffic_status_filter",
+              client.get(f"/api/traffic?assessment_id={aid}&status_class=2xx").json()["total"]
+              == traffic["total"], None)
+        window = client.get(f"/api/traffic?assessment_id={aid}&page_size=1&page=1").json()
+        check("traffic_paging", window["showing"] == 1 and window["total"] == traffic["total"],
+              window["total"])
+        root = next(i for i in traffic["items"] if i["url"] == f"https://{TARGET}")
+        full = client.get(f"/api/traffic/{root['id']}").json()
+        check("traffic_detail", full["request"]["headers"]["Authorization"].startswith("***")
+              and full["response"]["headers"]["set-cookie"].startswith("***"), None)
+        check("traffic_redacted",
+              E2E_SECRET_TOKEN not in client.get("/api/traffic?page_size=100").text
+              and E2E_SECRET_COOKIE not in client.get(f"/api/traffic/{root['id']}").text, None)
+        check("traffic_summary",
+              client.get(f"/api/traffic/summary?assessment_id={aid}").json()["targets"] == 1,
+              None)
+
+        raw = sqlite3.connect(DB)
+        try:
+            stored = raw.execute(
+                "SELECT response_body FROM http_exchanges WHERE url = ?",
+                (f"https://{TARGET}",)).fetchone()[0]
+            evidence_blobs = [r[0] for r in raw.execute("SELECT data FROM evidence")]
+            plain_scan = " ".join(
+                r[0] or "" for r in raw.execute("SELECT response_body FROM http_exchanges"))
+        finally:
+            raw.close()
+        check("traffic_ciphertext_on_disk", stored.startswith("v1:")
+              and "e2e" not in stored, stored[:12])
+        check("evidence_ciphertext_on_disk",
+              all(b.startswith("v1:") for b in evidence_blobs), len(evidence_blobs))
+        check("traffic_no_plaintext_secret", E2E_SECRET_TOKEN not in plain_scan, None)
+
+        # ---- Phase 6: a simulated restart interrupts a running job ---
+        from artex.runtime import jobs as runtime
+        from artex.runtime.runners import set_probe_backend as _set_backend
+
+        _set_backend(lambda: SyntheticProbeBackend(ZONE))
+        runtime.AUTO_DISPATCH = False
+        r = client.post("/api/jobs", json={"type": "discovery", "assessment_id": aid})
+        check("restart_job_created", r.status_code == 201, r.text)
+        interrupted_id = r.json()["id"]
+        s = SessionLocal()
+        try:
+            runtime.claim_jobs(s, limit=5)
+        finally:
+            s.close()
+        marked = runtime.recover_interrupted()
+        body = client.get(f"/api/jobs/{interrupted_id}").json()
+        check("restart_marks_interrupted",
+              interrupted_id in marked and body["state"] == "failed"
+              and "runner restarted" in (body["error"] or ""), body["state"])
+        r = client.post(f"/api/jobs/{interrupted_id}/requeue")
+        check("restart_requeue", r.status_code == 200 and r.json()["state"] == "queued", r.text)
+        runtime.AUTO_DISPATCH = True
+        runtime.dispatch()
+        again = poll_job(interrupted_id)
+        check("restart_requeued_run_completes", again["state"] == "completed", again["state"])
 
         # ---- Phase 5: retest through the run path --------------------
         rid = client.post(f"/api/findings/{fid}/retests", json={"note": "e2e run"}).json()["id"]
