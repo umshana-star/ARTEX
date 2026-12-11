@@ -16,8 +16,10 @@ from .api import accesscontrol as accesscontrol_api
 from .api import blackbox as blackbox_api
 from .api import discovery as discovery_api
 from .api import operator as operator_api
+from .api import jobs as jobs_api
 from .api import phase4 as phase4_api
 from .api import product as product_api
+from .api import trinity as trinity_api
 from .config import get_settings
 from .db import SessionLocal, init_db
 
@@ -107,6 +109,8 @@ def create_app() -> FastAPI:
     app.include_router(blackbox_api.router)
     app.include_router(product_api.router)
     app.include_router(phase4_api.router)
+    app.include_router(jobs_api.router)
+    app.include_router(trinity_api.router)
     return app
 
 
