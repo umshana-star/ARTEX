@@ -29,6 +29,8 @@ from ..models import (
     DiscoveryJob,
     Evidence,
     Finding,
+    Report,
+    RetestAttempt,
     Severity,
     Target,
 )
@@ -116,43 +118,39 @@ def _asset_scope_status(asset: Asset, scope_values: set[str]) -> str:
 
 
 def _finding_verified(f: Finding) -> bool:
-    # There is no separate verification column yet; runtime confirmation is
-    # stored as the `verified` confidence value.
-    return f.confidence.value == "verified"
+    """Verified means a human confirmed the finding (Phase 4).
+
+    The engine's `confidence` value is still written and still returned, but it
+    no longer decides the verification state.
+    """
+    return (f.verification_status or "unverified") == "confirmed"
 
 
 def _reports(session: Session, limit: int | None = None) -> list[dict]:
-    """Generated access-control reports that exist for stored assessments.
+    """Stored report records, newest first (Phase 4).
 
-    A report is not stored as its own row yet. It is generated on demand from
-    the access-control findings, so the created_at is the newest finding of that
-    engine and the link points at the endpoint that renders it today.
+    A report exists only after it was generated; the list never invents one from
+    findings. The download links serve the stored content.
     """
-    rows = session.execute(
-        select(Finding.assessment_id, func.max(Finding.created_at))
-        .where(Finding.engine == "access_control")
-        .group_by(Finding.assessment_id)
-        .order_by(func.max(Finding.created_at).desc())
-    ).all()
+    stmt = select(Report).order_by(Report.generated_at.desc())
+    if limit is not None:
+        stmt = stmt.limit(limit)
     out: list[dict] = []
-    for assessment_id, created_at in rows:
-        a = session.get(Assessment, assessment_id)
-        if a is None:
-            continue
-        target = a.targets[0].value if a.targets else None
+    for r in session.execute(stmt).scalars().all():
+        a = session.get(Assessment, r.assessment_id)
         out.append({
-            "id": f"access_control:{assessment_id}",
-            "type": "access_control",
-            "assessment_id": a.id,
-            "assessment_name": a.name,
-            "target": target,
-            "created_at": _iso(created_at),
-            "format": "html",
-            "download_url": f"/assessments/{a.id}/access-control/report.html",
-            "json_url": f"/assessments/{a.id}/access-control/report",
+            "id": r.id,
+            "type": r.type,
+            "assessment_id": r.assessment_id,
+            "assessment_name": a.name if a else None,
+            "target": r.target or None,
+            "created_at": _iso(r.generated_at),
+            "generated_by": r.generated_by,
+            "format": r.format,
+            "summary": r.summary or {},
+            "download_url": f"/api/reports/{r.id}/download?format=html",
+            "json_url": f"/api/reports/{r.id}/download?format=json",
         })
-        if limit is not None and len(out) >= limit:
-            break
     return out
 
 
@@ -272,12 +270,16 @@ class FindingItem(BaseModel):
     assessment_id: str
     scope_ref: str
     discovered_at: str | None = None
+    verification_status: str = "unverified"
+    verified_by: str = ""
+    verified_at: str | None = None
 
 
 class FindingDetail(FindingItem):
     description: str
     remediation: str
     evidence: list[dict] = Field(default_factory=list)
+    retests: list[dict] = Field(default_factory=list)
 
 
 class FindingsOut(BaseModel):
@@ -329,7 +331,7 @@ def overview(session: Session = Depends(get_session)) -> OverviewOut:
 
     verified = session.execute(
         select(func.count()).select_from(Finding)
-        .where(Finding.confidence == Confidence.verified)
+        .where(Finding.verification_status == "confirmed")
     ).scalar_one()
     total = sum(by_severity.values())
 
@@ -597,6 +599,9 @@ def _finding_item(session: Session, f: Finding) -> FindingItem:
         target=target.value if target else None,
         assessment_id=f.assessment_id, scope_ref=f.scope_ref,
         discovered_at=_iso(f.created_at),
+        verification_status=f.verification_status or "unverified",
+        verified_by=f.verified_by or "",
+        verified_at=_iso(f.verified_at),
     )
 
 
@@ -605,6 +610,9 @@ def list_findings(
     search: str | None = Query(default=None, max_length=200),
     severity: Literal["info", "low", "medium", "high", "critical"] | None = None,
     verification: Literal["verified", "unverified"] | None = None,
+    status: Literal["unverified", "confirmed", "rejected"] | None = None,
+    assessment_id: str | None = Query(default=None, max_length=32),
+    asset_id: str | None = Query(default=None, max_length=32),
     sort: Literal["discovered_at", "severity", "title"] = "discovered_at",
     order: Literal["asc", "desc"] = "desc",
     page: int = Query(default=1, ge=1),
@@ -618,6 +626,12 @@ def list_findings(
                               func.lower(Finding.engine).like(like)))
     if severity:
         stmt = stmt.where(Finding.severity == severity)
+    if status:
+        stmt = stmt.where(Finding.verification_status == status)
+    if assessment_id:
+        stmt = stmt.where(Finding.assessment_id == assessment_id)
+    if asset_id:
+        stmt = stmt.where(Finding.asset_id == asset_id)
     rows = session.execute(stmt).scalars().all()
     items = [_finding_item(session, f) for f in rows]
     if verification == "verified":
@@ -658,6 +672,10 @@ def get_finding(finding_id: str = Path(pattern=ID),
     evidence = session.execute(
         select(Evidence).where(Evidence.finding_id == f.id).order_by(Evidence.created_at)
     ).scalars().all()
+    retests = session.execute(
+        select(RetestAttempt).where(RetestAttempt.finding_id == f.id)
+        .order_by(RetestAttempt.requested_at.desc())
+    ).scalars().all()
     return FindingDetail(
         **base.model_dump(), description=f.description, remediation=f.remediation,
         evidence=[{
@@ -665,13 +683,21 @@ def get_finding(finding_id: str = Path(pattern=ID),
             "sha256": e.sha256, "redacted": bool(e.redacted),
             "created_at": _iso(e.created_at),
         } for e in evidence],
+        retests=[{
+            "id": r.id, "requested_at": _iso(r.requested_at),
+            "requested_by": r.requested_by, "result": r.result,
+            "completed_at": _iso(r.completed_at), "note": r.note,
+        } for r in retests],
     )
 
 
 @router.get("/activity", response_model=ActivityOut)
 def list_activity(
     action: str | None = Query(default=None, max_length=120),
+    actor: str | None = Query(default=None, max_length=200),
     decision: Literal["allow", "deny"] | None = None,
+    date_from: dt.date | None = Query(default=None),
+    date_to: dt.date | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=MAX_PAGE_SIZE),
     session: Session = Depends(get_session),
@@ -679,8 +705,16 @@ def list_activity(
     stmt = select(AuditEvent)
     if action:
         stmt = stmt.where(AuditEvent.action == action)
+    if actor:
+        stmt = stmt.where(func.lower(AuditEvent.actor).like(f"%{actor.lower()}%"))
     if decision:
         stmt = stmt.where(AuditEvent.decision == decision)
+    if date_from:
+        stmt = stmt.where(AuditEvent.created_at >= dt.datetime.combine(
+            date_from, dt.time.min, tzinfo=dt.timezone.utc))
+    if date_to:
+        stmt = stmt.where(AuditEvent.created_at < dt.datetime.combine(
+            date_to + dt.timedelta(days=1), dt.time.min, tzinfo=dt.timezone.utc))
     total = session.execute(
         select(func.count()).select_from(stmt.subquery())
     ).scalar_one()
