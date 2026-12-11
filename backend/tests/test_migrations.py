@@ -66,6 +66,49 @@ def test_existing_db_upgrade_preserves_data(tmp_path):
             os.environ["ARTEX_DATABASE_URL"] = prev
 
 
+PHASE4_TABLES = {"retest_attempts", "reports", "app_settings",
+                 "secret_settings", "budget_state"}
+
+
+def test_phase4_upgrade_backfills_legacy_rows(tmp_path):
+    prev = os.environ.get("ARTEX_DATABASE_URL")
+    url = f"sqlite:///{tmp_path/'phase4.db'}"
+    try:
+        cfg = _cfg(url)
+        command.upgrade(cfg, "0003_phase3_asset_discovered_at")
+        eng = create_engine(url)
+        with eng.begin() as c:
+            c.execute(text("INSERT INTO assessments (id,name,status) "
+                           "VALUES ('a4','legacy4','authorized')"))
+            c.execute(text("INSERT INTO assets (id,assessment_id,scope_ref,kind,value,"
+                           "confidence,discovered_at) VALUES ('as4','a4','t.example',"
+                           "'host','t.example','discovered',NULL)"))
+            c.execute(text("INSERT INTO findings (id,assessment_id,asset_id,engine,title,"
+                           "severity,confidence,scope_ref,description,remediation) "
+                           "VALUES ('f4','a4','as4','access_control','old','high',"
+                           "'verified','t.example','d','r')"))
+        command.upgrade(cfg, "head")
+        with eng.connect() as c:
+            status = c.execute(text(
+                "SELECT verification_status, verified_by FROM findings WHERE id='f4'")
+            ).fetchone()
+            discovered = c.execute(text(
+                "SELECT discovered_at FROM assets WHERE id='as4'")).scalar()
+            confidence = c.execute(text(
+                "SELECT confidence FROM findings WHERE id='f4'")).scalar()
+        assert status == ("unverified", "")
+        assert discovered is not None          # backfilled, never left NULL
+        assert confidence == "verified"        # old field still works
+        assert PHASE4_TABLES <= set(inspect(eng).get_table_names())
+
+        command.downgrade(cfg, "0003_phase3_asset_discovered_at")
+        tables = set(inspect(create_engine(url)).get_table_names())
+        assert not (PHASE4_TABLES & tables)
+    finally:
+        if prev:
+            os.environ["ARTEX_DATABASE_URL"] = prev
+
+
 def test_downgrade_rolls_back_phase5(tmp_path):
     prev = os.environ.get("ARTEX_DATABASE_URL")
     url = f"sqlite:///{tmp_path/'roll.db'}"

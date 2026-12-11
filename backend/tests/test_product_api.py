@@ -59,7 +59,8 @@ def _seed(operator_client, *, tag: str, assets: int = 2, findings: int = 3,
                 assessment_id=aid, asset_id=kept[i % len(kept)].id if kept else None,
                 engine=engine, title=f"{tag} finding {i}",
                 severity=[Severity.low, Severity.high, Severity.critical][i % 3],
-                confidence=Confidence.verified if i == 0 else Confidence.discovered,
+                confidence=Confidence.discovered,
+                verification_status="confirmed" if i == 0 else "unverified",
                 scope_ref=target.value,
             ))
         s.commit()
@@ -110,6 +111,8 @@ def test_overview_shape_and_no_invented_fields(operator_client):
 def test_overview_counts_reflect_stored_rows(operator_client):
     before = operator_client.get("/api/overview").json()
     seeded = _seed(operator_client, tag="ov", assets=2, findings=3)
+    assert operator_client.post("/api/reports/generate", json={
+        "assessment_id": seeded["assessment_id"], "type": "access_control"}).status_code == 201
     after = operator_client.get("/api/overview").json()
 
     assert after["authorized_targets"] >= before["authorized_targets"] + 1
@@ -279,14 +282,31 @@ def test_activity_is_newest_first_and_paginated(operator_client):
     assert page2["items"][0]["id"] != body["items"][0]["id"]
 
 
-def test_reports_list_points_at_a_working_endpoint(operator_client):
+def test_reports_list_reads_stored_records(operator_client):
     seeded = _seed(operator_client, tag="rep", assets=1, findings=2)
+    # No record exists until a report is generated.
+    before = operator_client.get("/api/reports").json()
+    assert not any(r["assessment_id"] == seeded["assessment_id"] for r in before["items"])
+
+    created = operator_client.post("/api/reports/generate", json={
+        "assessment_id": seeded["assessment_id"], "type": "access_control"})
+    assert created.status_code == 201, created.text
+    item = created.json()
+    assert item["type"] == "access_control" and item["target"] == seeded["target"]
+    assert item["format"] == "html+json" and item["generated_by"].startswith("operator:")
+
     body = operator_client.get("/api/reports").json()
-    item = next(r for r in body["items"] if r["assessment_id"] == seeded["assessment_id"])
-    assert item["type"] == "access_control"
-    assert item["target"] == seeded["target"]
-    assert item["created_at"]
-    assert item["download_url"] == f"/assessments/{seeded['assessment_id']}/access-control/report.html"
-    # The link is real: it renders for the operator.
-    html = operator_client.get(item["download_url"])
+    listed = next(r for r in body["items"] if r["id"] == item["id"])
+    assert listed["created_at"]
+
+    html = operator_client.get(listed["download_url"])
     assert html.status_code == 200 and "text/html" in html.headers["content-type"]
+    assert "Access-Control Exposure Report" in html.text
+    js = operator_client.get(listed["json_url"])
+    assert js.status_code == 200 and "application/json" in js.headers["content-type"]
+    assert js.json()["assessment_id"] == seeded["assessment_id"]
+
+    # The legacy live endpoints still work.
+    legacy = operator_client.get(
+        f"/assessments/{seeded['assessment_id']}/access-control/report.html")
+    assert legacy.status_code == 200
