@@ -29,9 +29,16 @@ from .security.crypto import check_startup_key
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
-    # Dev/test convenience: auto-create tables. In production the schema is
-    # managed by Alembic migrations (see docs/MIGRATIONS.md), so skip create_all.
-    if s.env != "prod":
+    # A container has no one to run alembic by hand, so it asks the API to
+    # apply the chain (0001..head) before the first request is served.
+    if s.run_migrations:
+        from .migrate import upgrade_database
+
+        upgrade_database(s.database_url)
+    # `create_all` is a convenience for a throwaway SQLite file only. Every
+    # Postgres database, and every production database, is built and upgraded by
+    # the Alembic chain (see docs/POSTGRES.md), never by create_all.
+    if s.env != "prod" and s.database_url.startswith("sqlite"):
         init_db()
     # A production deployment must have the evidence key before it serves one
     # request. A missing key is a startup error, never a silent fallback.
