@@ -1,8 +1,9 @@
 # ARTEX web image: dependencies -> production build -> tiny runtime.
 FROM node:22-alpine AS deps
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+COPY package.json ./
+# No lockfile is committed yet; install from package.json.
+RUN npm install --no-audit --no-fund
 
 FROM node:22-alpine AS builder
 WORKDIR /app

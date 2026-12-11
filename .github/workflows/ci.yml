@@ -83,11 +83,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Install from the lockfile
+      # No package-lock.json is committed yet, so this installs from
+      # package.json. Commit a lockfile and switch to `npm ci` to pin versions.
+      - name: Install dependencies
         working-directory: web
-        run: npm ci --no-audit --no-fund
+        run: npm install --no-audit --no-fund
       - name: Typecheck
         working-directory: web
         run: npx tsc --noEmit
