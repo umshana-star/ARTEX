@@ -7,35 +7,11 @@ not silently store plaintext. Secrets are never logged and never returned.
 from __future__ import annotations
 
 import base64
-import os
 import secrets as _secrets
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from ..config import get_settings
-
-
-def _key() -> bytes:
-    settings = get_settings()
-    raw = settings.evidence_key
-    if raw:
-        try:
-            key = bytes.fromhex(raw)
-        except ValueError:
-            key = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
-        if len(key) != 32:
-            raise RuntimeError("ARTEX_EVIDENCE_KEY must decode to 32 bytes")
-        return key
-
-    path = settings.secret_key_file
-    if os.path.exists(path):
-        with open(path, "rb") as fh:
-            return fh.read()
-    key = _secrets.token_bytes(32)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(key)
-    return key
+from .crypto import load_key as _key
 
 
 def encrypt_secret(value: str) -> str:

@@ -39,6 +39,11 @@ _PATTERNS: list[tuple[str, re.Pattern]] = [
     ("email", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
     ("phone", re.compile(r"(?<!\d)\+\d{7,15}(?!\d)")),
     ("long_secret", re.compile(r"\b[A-Za-z0-9_\-]{32,}\b")),
+    # Provider-style API keys: sk-..., ghp_..., glpat-..., xoxb-...
+    ("api_key", re.compile(
+        r"\b(?:sk|rk|pk|ghp|gho|ghs|glpat|xox[abprs])[-_][A-Za-z0-9_\-]{8,}\b",
+        re.IGNORECASE)),
+
     ("card", re.compile(r"\b(?:\d[ -]?){13,19}\b")),
 ]
 
@@ -57,11 +62,24 @@ def _luhn_ok(digits: str) -> bool:
     return total % 10 == 0
 
 
+# key=value / key: value / "key": "value" pairs whose key names a credential.
+# The key name is kept, so a reader can see what was masked and why.
+_SECRET_PAIR = re.compile(
+    r"(?i)(\b[A-Za-z0-9_]*(?:api[_-]?key|access[_-]?token|token|secret|password"
+    r"|passwd)[A-Za-z0-9_]*[\"']?\s*[:=]\s*)([\"']?)([^\s\"'&,}]+)")
+
+
 def redact_string(value: str, counter: dict | None = None) -> str:
     """Apply value-level pattern redaction to a free string."""
     if not isinstance(value, str) or not value:
         return value
-    out = value
+
+    def _pair(m: re.Match) -> str:
+        if counter is not None:
+            counter["secret_pair"] = counter.get("secret_pair", 0) + 1
+        return f"{m.group(1)}{m.group(2)}{MASK}"
+
+    out = _SECRET_PAIR.sub(_pair, value)
     for name, pat in _PATTERNS:
         def _sub(m, _name=name):
             matched = m.group(0)
