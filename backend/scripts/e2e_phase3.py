@@ -9,7 +9,10 @@ What it does:
      backend (no sockets, no DNS, no outside host),
   5. runs the real access-control analyzer on a temporary local source tree,
   6. checks /api/overview and /api/assets return the resulting rows, plus
-     /api/targets, /api/findings, /api/activity, /api/reports and the role gate.
+     /api/targets, /api/findings, /api/activity, /api/reports and the role gate,
+  7. Phase 4: confirms a finding, requests a retest, generates a report and reads
+     it back, saves a setting and reads it back masked, and checks real usage
+     numbers after an offline AI call.
 
 Run:  cd backend && . .venv/bin/activate && python scripts/e2e_phase3.py
 Exit code 0 means every check passed.
@@ -140,9 +143,6 @@ def main() -> int:
               overview["health"])
         check("overview_recent_activity", len(overview["recent_activity"]) >= 2,
               len(overview["recent_activity"]))
-        check("overview_latest_reports",
-              any(rep["assessment_id"] == aid for rep in overview["latest_reports"]),
-              len(overview["latest_reports"]))
 
         assets = client.get("/api/assets").json()
         check("assets_listed", assets["total"] >= 1, assets["total"])
@@ -175,10 +175,83 @@ def main() -> int:
         check("activity_paged", activity["total"] >= 2 and len(activity["items"]) > 0,
               activity["total"])
 
+        # ---- Phase 4: verification + retest ----------------------------
+        fid = next(f["id"] for f in findings["items"] if f["assessment_id"] == aid)
+        r = client.post(f"/api/findings/{fid}/verification",
+                        json={"status": "confirmed", "note": "e2e confirm"})
+        check("finding_confirmed", r.status_code == 200
+              and r.json()["verification_status"] == "confirmed", r.text)
+        detail = client.get(f"/api/findings/{fid}").json()
+        check("finding_detail_verified", detail["verified"] is True
+              and detail["verified_by"].startswith("operator:"), detail["verified_by"])
+
+        r = client.post(f"/api/findings/{fid}/retests", json={"note": "e2e retest"})
+        check("retest_requested", r.status_code == 201
+              and r.json()["result"] == "pending", r.text)
+        detail = client.get(f"/api/findings/{fid}").json()
+        check("retest_history", len(detail["retests"]) == 1
+              and detail["retests"][0]["result"] == "pending", detail["retests"])
+
+        # ---- Phase 4: stored reports ----------------------------------
+        check("reports_empty_before_generate",
+              client.get("/api/reports").json()["total"] == 0)
+        r = client.post("/api/reports/generate",
+                        json={"assessment_id": aid, "type": "access_control"})
+        check("report_generated", r.status_code == 201, r.text)
+        report = r.json()
+        check("report_record_fields",
+              {"id", "type", "target", "generated_at", "generated_by",
+               "format"} <= set(report), sorted(report))
+
         reports = client.get("/api/reports").json()
-        item = next(rep for rep in reports["items"] if rep["assessment_id"] == aid)
-        check("report_link", client.get(item["download_url"]).status_code == 200,
-              item["download_url"])
+        item = next(rep for rep in reports["items"] if rep["id"] == report["id"])
+        check("report_listed", item["format"] == "html+json", item["format"])
+        html = client.get(item["download_url"])
+        check("report_html_download", html.status_code == 200
+              and "text/html" in html.headers["content-type"], html.status_code)
+        js = client.get(item["json_url"])
+        check("report_json_download", js.status_code == 200
+              and js.json()["assessment_id"] == aid, js.status_code)
+
+        # ---- Phase 4: settings (secrets are write-only) --------------
+        settings = client.get("/api/settings").json()
+        check("settings_shape",
+              {"ai_providers", "workers", "budgets", "approval_policy",
+               "scope_rules", "noise_profile", "secrets"} <= set(settings),
+              sorted(settings))
+        secret = "sk-e2e-abcdefghijklmnop-4321"
+        r = client.put("/api/settings", json={
+            "workers": {"concurrency": 3},
+            "secrets": {"anthropic_api_key": secret},
+        })
+        check("settings_saved", r.status_code == 200, r.text)
+        check("secret_not_returned", secret not in r.text)
+        settings = client.get("/api/settings").json()
+        check("settings_persisted", settings["workers"]["concurrency"] == 3,
+              settings["workers"])
+        entry = next(s for s in settings["secrets"] if s["name"] == "anthropic_api_key")
+        check("secret_masked", entry["hint"] == "…4321" and entry["set"] is True,
+              entry)
+        bad = client.put("/api/settings", json={"workers": {"concurrency": 99}})
+        check("settings_field_errors", bad.status_code == 422
+              and "workers.concurrency" in bad.json()["fields"], bad.text)
+
+        # ---- Phase 4: usage from real ModelCall rows ------------------
+        r = client.post("/ai/compare", json={"hypothesis": "IDOR", "evidence": []})
+        check("ai_call", r.status_code == 200, r.status_code)
+        usage = client.get("/api/usage").json()
+        check("usage_calls_recorded", usage["month_totals"]["calls"] >= 4,
+              usage["month_totals"])
+        check("usage_tokens_real", usage["month_totals"]["prompt_tokens"] > 0,
+              usage["month_totals"])
+        check("usage_budget_matches",
+              usage["budget"]["spent_month_usd"] == usage["month_totals"]["cost_usd"],
+              usage["budget"])
+
+        overview = client.get("/api/overview").json()
+        check("overview_latest_reports",
+              any(rep["id"] == report["id"] for rep in overview["latest_reports"]),
+              len(overview["latest_reports"]))
 
         # ---- reviewer can read, cannot write ---------------------------
         reviewer = TestClient(app)
@@ -189,6 +262,12 @@ def main() -> int:
         check("reviewer_assets", reviewer.get("/api/assets").status_code == 200)
         check("reviewer_cannot_create",
               reviewer.post("/assessments", json={"name": "x", "targets": []}).status_code == 403)
+        check("reviewer_cannot_verify",
+              reviewer.post(f"/api/findings/{fid}/verification",
+                          json={"status": "rejected"}).status_code == 403)
+        check("reviewer_cannot_save_settings",
+              reviewer.put("/api/settings", json={"workers": {"concurrency": 2}}).status_code == 403)
+        check("reviewer_can_read_settings", reviewer.get("/api/settings").status_code == 200)
 
         print(json.dumps({
             "target": TARGET,
