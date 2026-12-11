@@ -21,6 +21,17 @@ class Settings(BaseSettings):
     env: Literal["dev", "test", "prod"] = "dev"
     database_url: str = "sqlite:///./artex.db"
 
+    # Postgres connection pool. Ignored for SQLite, which has no pool of this
+    # shape. See docs/POSTGRES.md for what each value costs.
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_recycle: int = 1800          # seconds; shorter than any usual proxy idle cut
+    db_pool_pre_ping: bool = True
+
+    # Run `alembic upgrade head` during startup. The API container sets this to 1
+    # so a fresh database is brought to the current revision before one request.
+    run_migrations: bool = False
+
     # Browser origins allowed to call the API directly (comma-separated).
     # Default: the local web app only. The production web app proxies same-origin,
     # so this list can stay empty there.
