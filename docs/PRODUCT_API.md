@@ -26,22 +26,35 @@ Rules held by every route:
 | `GET /api/assets/graph` | target → asset nodes and edges, capped, with node type and scope status |
 | `GET /api/assets/{id}` | one asset with stored attributes and its findings |
 | `GET /api/findings` | findings with severity, asset, target, verification state, discovery date; filters, sort, summary block |
-| `GET /api/findings/{id}` | one finding with evidence metadata |
-| `GET /api/activity` | audit rows, newest first, paginated |
-| `GET /api/reports` | generated access-control reports with a working download link |
+| `GET /api/findings/{id}` | one finding with evidence metadata, verification and retest history |
+| `GET /api/activity` | audit rows, newest first, paginated; actor, action, decision and date-range filters |
+| `GET /api/reports` | stored report records, newest first |
+| `POST /api/reports/generate` | generates a report and writes a stored record (operator) |
+| `GET /api/reports/{id}/download?format=html\|json` | the stored report content |
+| `POST /api/findings/{id}/verification` | set confirmed/rejected/unverified with who and when (operator) |
+| `POST /api/findings/{id}/retests` | create a pending retest attempt (operator) |
+| `GET/PUT /api/settings` | safe settings and write-only secrets; PUT is operator-only |
+| `GET /api/usage` | token and cost totals from `ModelCall` rows, plus budget counters |
 
 ## What is derived, and why
 
-- **Verification**: there is no separate verification column. A finding counts as
-  verified only when `confidence == verified`, which the runtime verifier sets
-  after a matched, unauthorized runtime request. Everything else is unverified.
+- **Verification**: `verification_status` is a real column with `verified_by`
+  and `verified_at`. It is set only by an operator through
+  `POST /api/findings/{id}/verification`; existing rows were backfilled as
+  `unverified`. `confidence` is still written and returned, but it no longer
+  decides verification.
 - **Graph**: the graph is built from stored targets and assets (`scoped_to`
   edges). There is no persisted topology, and the response says so in
   `generated_from`. The UI repeats that this is not observed network topology.
-- **Reports**: reports are generated on demand, not stored. `/api/reports`
-  lists one entry per assessment that has `access_control` findings; its
-  `created_at` is the newest such finding and its link points at the existing
-  HTML/JSON report endpoints.
+- **Reports**: a report exists only after it is generated. Generating writes
+  one `reports` row with its HTML and JSON content, type, target, author and
+  time. `/api/reports` reads those rows, and the legacy live HTML/JSON endpoints
+  still render on demand.
+- **Secrets**: `SecretSetting` rows store AES-GCM ciphertext plus a last-four
+  hint. The API never returns the value, only `{name, set, hint, updated_at}`.
+- **Usage**: totals are SQL sums over `ModelCall` rows written on every AI call,
+  including free offline calls. The monthly cap counter is also persisted in
+  `budget_state`; on a restart the router reloads spend from `ModelCall`.
 - **Scoped health**: `database` is a real `SELECT 1`; `disk_writable` writes and
   removes a temporary file; `ai_providers_configured` is a boolean derived from
   configuration. No key, name or value is returned.
@@ -55,7 +68,9 @@ Rules held by every route:
 - response shapes (exact key sets for overview and assets),
 - filter, sort, pagination and total counts,
 - 404 for unknown ids and 422 for malformed ids and parameters,
-- that the report download link returns HTML for the operator.
+- that the stored report downloads return HTML and JSON for the operator,
+- verification and retest writes are operator-only, and field-level settings
+  errors name the exact field.
 
 ## End-to-end check
 
