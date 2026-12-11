@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from .. import settings_store
 from ..db import SessionLocal
-from ..models import AuditEvent, Job, JobStep, ModelCall, Worker
+from ..models import AuditEvent, Job, JobStep, ModelCall, Worker, _now
 from . import runners
 
 Progress = Callable[[int, str], None]
@@ -199,6 +199,63 @@ def execute_job(job_id: str) -> None:
                 elif job is not None and job.state in ("failed", "cancelled"):
                     worker.jobs_failed += 1
                 session.commit()
+
+
+INTERRUPTED_REASON = (
+    "the runner restarted while this job was running, so its work was interrupted; "
+    "re-queue it to run again")
+
+
+def recover_interrupted(session: Session | None = None) -> list[str]:
+    """Mark jobs left `running` by a dead runner as failed, with a clear reason.
+
+    Runs once at startup. A queued job is already a row, so it survives a restart
+    on its own. Only a job that was mid-flight needs this: nothing is executing it
+    any more, and pretending it still runs would hide the loss.
+    """
+    own = session is None
+    s = session or SessionLocal()
+    try:
+        rows = s.execute(select(Job).where(Job.state == "running")).scalars().all()
+        now = dt.datetime.now(dt.timezone.utc)
+        for job in rows:
+            job.state = "failed"
+            job.error = INTERRUPTED_REASON
+            job.finished_at = now
+            job.progress_detail = "interrupted by a restart"
+            s.add(AuditEvent(
+                assessment_id=job.assessment_id, actor="system:startup",
+                action="job_interrupted", decision="deny",
+                detail={"job_id": job.id, "type": job.type,
+                        "reason": INTERRUPTED_REASON}))
+        busy = s.execute(select(Worker).where(Worker.state == "busy")).scalars().all()
+        for worker in busy:
+            worker.state = "idle"
+            worker.current_job_id = None
+            worker.note = "reset at startup; the runner restarted"
+        s.commit()
+        return [j.id for j in rows]
+    finally:
+        if own:
+            s.close()
+
+
+def requeue(session: Session, job: Job, *, actor: str) -> Job:
+    """Put a failed or cancelled job back in the queue, unchanged otherwise."""
+    if job.state not in ("failed", "cancelled"):
+        raise ValueError(f"a job in state {job.state!r} can not be re-queued")
+    job.state = "queued"
+    job.error = ""
+    job.progress = 0
+    job.progress_detail = "re-queued"
+    job.started_at = None
+    job.finished_at = None
+    job.cancel_requested = False
+    session.add(AuditEvent(
+        assessment_id=job.assessment_id, actor=actor, action="job_requeue",
+        decision="allow", detail={"job_id": job.id, "type": job.type}))
+    session.commit()
+    return job
 
 
 AUTO_DISPATCH = True

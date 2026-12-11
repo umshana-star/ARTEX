@@ -197,6 +197,22 @@ def cancel_job(job_id: str, session: Session = Depends(get_session),
     return job_dict(session, job)
 
 
+@router.post("/jobs/{job_id}/requeue")
+def requeue_job(job_id: str, session: Session = Depends(get_session),
+                operator: OperatorAccount = Depends(require_operator)) -> dict:
+    """Re-queue a failed or cancelled job. Used after a restart."""
+    if not _valid_id(job_id):
+        raise HTTPException(422, "invalid job id")
+    job = session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    if job.state not in ("failed", "cancelled"):
+        raise HTTPException(409, f"a job in state {job.state} can not be re-queued")
+    runtime.requeue(session, job, actor=f"operator:{operator.username}")
+    runtime.dispatch()
+    return job_dict(session, job)
+
+
 # ---------------------------------------------------------------- workers ---
 
 @router.get("/workers")
