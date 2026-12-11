@@ -74,7 +74,7 @@ def run_discovery(session: Session, job, progress, cancelled) -> None:
     progress(15, f"discovery on {', '.join(t.value for t in a.targets)}")
     engine = PublicSurfaceDiscoveryEngine(_probe_backend())
     dj = engine.run_job(session, assessment_id=a.id, auth=auth, scope=scope,
-                        params=params)
+                        params=params, run_id=job.id)
     if cancelled():
         return
     progress(90, "discovery finished")
