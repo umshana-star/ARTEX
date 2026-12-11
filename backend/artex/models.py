@@ -25,6 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
+from .security.crypto import EncryptedJSON, EncryptedText
 
 
 def _uuid() -> str:
@@ -251,7 +252,8 @@ class Evidence(Base):
     finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id"))
     kind: Mapped[str] = mapped_column(String(64))  # http_exchange, log, screenshot, diff...
     summary: Mapped[str] = mapped_column(Text, default="")
-    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Phase 6: encrypted at rest (AES-GCM envelope). Reads stay `ev.data`.
+    data: Mapped[dict] = mapped_column(EncryptedJSON(), default=dict)
     sha256: Mapped[str] = mapped_column(String(64), default="")
     # --- Phase 5: redaction + provenance ---
     redacted: Mapped[bool] = mapped_column(Integer, default=0)
@@ -463,6 +465,41 @@ class TrinityPlan(Base):
     created_by: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
     job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class HttpExchange(Base):
+    """One outbound HTTP request to a target, captured during a run.
+
+    Headers and URL are redacted before they are stored. Bodies are redacted,
+    capped (with the original size kept) and encrypted at rest. A capped row says
+    so, so it never looks complete.
+    """
+    __tablename__ = "http_exchanges"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    assessment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("assessments.id"), nullable=True)
+    run_id: Mapped[str] = mapped_column(String(32), default="")
+    discovery_job_id: Mapped[str] = mapped_column(String(32), default="")
+    finding_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    target: Mapped[str] = mapped_column(String(300), default="")
+    host: Mapped[str] = mapped_column(String(300), default="")
+    method: Mapped[str] = mapped_column(String(12), default="GET")
+    url: Mapped[str] = mapped_column(String(2000), default="")
+    request_headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    request_body: Mapped[str | None] = mapped_column(EncryptedText(), nullable=True)
+    request_body_size: Mapped[int] = mapped_column(Integer, default=0)
+    request_body_capped: Mapped[bool] = mapped_column(Integer, default=0)
+    request_body_omitted: Mapped[bool] = mapped_column(Integer, default=0)
+    response_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    response_body: Mapped[str | None] = mapped_column(EncryptedText(), nullable=True)
+    response_body_size: Mapped[int] = mapped_column(Integer, default=0)
+    response_body_capped: Mapped[bool] = mapped_column(Integer, default=0)
+    response_body_omitted: Mapped[bool] = mapped_column(Integer, default=0)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class AuditEvent(Base):

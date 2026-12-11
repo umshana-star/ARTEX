@@ -19,9 +19,11 @@ from .api import operator as operator_api
 from .api import jobs as jobs_api
 from .api import phase4 as phase4_api
 from .api import product as product_api
+from .api import traffic as traffic_api
 from .api import trinity as trinity_api
 from .config import get_settings
 from .db import SessionLocal, init_db
+from .security.crypto import check_startup_key
 
 
 @asynccontextmanager
@@ -31,6 +33,14 @@ async def lifespan(app: FastAPI):
     # managed by Alembic migrations (see docs/MIGRATIONS.md), so skip create_all.
     if s.env != "prod":
         init_db()
+    # A production deployment must have the evidence key before it serves one
+    # request. A missing key is a startup error, never a silent fallback.
+    check_startup_key(s)
+    # Phase 6: a restart leaves nothing running. Mark those jobs failed with a
+    # clear reason so an operator can re-queue them; queued jobs stay queued.
+    from .runtime.jobs import recover_interrupted
+
+    recover_interrupted()
     # Bootstrap-seed the designated operator if configured and absent.
     if s.operator_username and s.operator_password:
         from .auth.service import ensure_operator
@@ -111,6 +121,7 @@ def create_app() -> FastAPI:
     app.include_router(phase4_api.router)
     app.include_router(jobs_api.router)
     app.include_router(trinity_api.router)
+    app.include_router(traffic_api.router)
     return app
 
 
