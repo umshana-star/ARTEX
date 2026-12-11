@@ -1,11 +1,12 @@
 "use client";
 
-import { Ban } from "lucide-react";
+import { Ban, RotateCcw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
+import { TrafficSummaryCard } from "@/components/product/traffic-summary";
 import { useToast } from "@/components/ui/toast";
 import { formatDate } from "@/lib/product";
 import {
@@ -37,6 +38,19 @@ export function JobDetailView({ initial }: { initial: JobDetail }) {
     const id = window.setInterval(load, 2000);
     return () => window.clearInterval(id);
   }, [live, load]);
+
+  async function requeue() {
+    setBusy(true);
+    try {
+      await fetchJson(`/api/jobs/${job.id}/requeue`, { method: "POST" });
+      push("The run is queued again.", "success");
+      await load();
+    } catch (err) {
+      push(err instanceof Error ? err.message : "The job could not be re-queued.", "error");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function cancel() {
     setBusy(true);
@@ -83,6 +97,13 @@ export function JobDetailView({ initial }: { initial: JobDetail }) {
             Cancel run
           </Button>
         ) : null}
+        {job.state === "failed" || job.state === "cancelled" ? (
+          <Button variant="secondary" loading={busy}
+            icon={<RotateCcw className="size-4" aria-hidden="true" />} onClick={requeue}
+            title="Put this run back in the queue with the same parameters">
+            Re-queue
+          </Button>
+        ) : null}
       </header>
 
       {error ? (
@@ -120,6 +141,8 @@ export function JobDetailView({ initial }: { initial: JobDetail }) {
           </dl>
         </CardBody>
       </Card>
+
+      <TrafficSummaryCard runId={job.id} title="HTTP traffic in this run" />
 
       <Card>
         <CardHeader title="Step trace" description="Each step is written by the run, with its own timing and cost." />

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { RetryPanel } from "@/components/product/retry";
+import { TrafficSummaryCard } from "@/components/product/traffic-summary";
 import { Badge, SeverityBadge } from "@/components/ui/badge";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -54,6 +55,9 @@ export default async function AssetDetailPage({ params }: { params: Params }) {
           {asset.scope_status.replaceAll("_", " ")}
         </Badge>
       </div>
+
+      <TrafficSummaryCard target={asset.target ?? undefined}
+        title="HTTP traffic for this target" />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card>
