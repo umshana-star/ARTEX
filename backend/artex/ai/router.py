@@ -14,6 +14,7 @@ Preserved from Phase 1: BudgetGuard, offline fallback, usage/cost accounting.
 """
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 
 from ..config import Settings, get_settings
@@ -76,6 +77,61 @@ class ModelRouter:
             self._provider_cache[spec.key] = build_provider(spec)
         return self._provider_cache[spec.key]
 
+    # ---- persistence -------------------------------------------------------
+
+    def _sync_budget(self, assessment_id: str | None) -> None:
+        """Load real spend from ModelCall rows so a restart does not reset caps."""
+        try:
+            from sqlalchemy import func, select
+
+            from ..db import SessionLocal
+            from ..models import ModelCall
+
+            start = dt.datetime.now(dt.timezone.utc).replace(
+                day=1, hour=0, minute=0, second=0, microsecond=0
+            )
+            with SessionLocal() as s:
+                month = s.execute(
+                    select(func.coalesce(func.sum(ModelCall.cost_usd), 0.0))
+                    .where(ModelCall.created_at >= start)
+                ).scalar_one()
+                self.budget._monthly_spent = float(month or 0.0)
+                if assessment_id:
+                    per = s.execute(
+                        select(func.coalesce(func.sum(ModelCall.cost_usd), 0.0))
+                        .where(ModelCall.assessment_id == assessment_id)
+                    ).scalar_one()
+                    self.budget._assessment_spent[assessment_id] = float(per or 0.0)
+        except Exception:  # noqa: BLE001 — accounting must never break inference
+            pass
+
+    def _persist_call(self, role: str, resp, cost: float,
+                      assessment_id: str | None) -> None:
+        """Write one ModelCall row per call and persist the monthly counter."""
+        try:
+            from ..db import SessionLocal
+            from ..models import BudgetState, ModelCall
+
+            now = dt.datetime.now(dt.timezone.utc)
+            with SessionLocal() as s:
+                s.add(ModelCall(
+                    assessment_id=assessment_id, role=role, model=resp.model,
+                    prompt_tokens=resp.prompt_tokens,
+                    completion_tokens=resp.completion_tokens,
+                    latency_ms=resp.latency_ms, cost_usd=cost,
+                    ok=1 if resp.ok else 0,
+                ))
+                month = now.strftime("%Y-%m")
+                row = s.get(BudgetState, month)
+                if row is None:
+                    row = BudgetState(month=month, spent_usd=0.0)
+                    s.add(row)
+                row.spent_usd = round(float(row.spent_usd or 0.0) + cost, 6)
+                row.updated_at = now
+                s.commit()
+        except Exception:  # noqa: BLE001
+            pass
+
     @staticmethod
     def escalate(role: str, complexity: float) -> str:
         """Route routine work economically; escalate hard analysis to 'lead'."""
@@ -131,6 +187,7 @@ class ModelRouter:
 
         # Budget pre-flight (paid providers only; offline is free).
         if provider.name != "offline":
+            self._sync_budget(assessment_id)
             projected = self._estimate(spec, len(prompt) // 4 + 200, eff_max)
             self.budget.check(assessment_id, projected)
 
@@ -146,6 +203,10 @@ class ModelRouter:
             cost = self._estimate(spec, resp.prompt_tokens, resp.completion_tokens)
             if cost > 0:
                 self.budget.record(assessment_id, cost)
+
+        # Every call is recorded, including offline ones (cost 0), so usage is
+        # measured and never guessed.
+        self._persist_call(role, resp, cost, assessment_id)
 
         return RoutedResult(
             role=role, response=resp, cost_usd=cost,
