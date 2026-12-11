@@ -200,14 +200,40 @@ Legend: ✅ done · 🟡 scaffolded (interface + partial impl) · ⬜ not starte
   pan/zoom and node detail panel, target and asset detail routes
 - ✅ End-to-end script (`backend/scripts/e2e_phase3.py`), 31 checks, local only
 - ✅ 260 tests pass; `next build` passes
-- ⬜ Findings, Reports, Activity and Settings pages (API exists, pages do not)
-- ⬜ Stored report records (list is derived from access-control findings)
 - ⬜ Worker registry and persisted graph topology
+
+## TRINITY Phase 4 — findings, reports, activity and settings  ✅ IMPLEMENTED
+- ✅ `findings.verification_status`, `verified_by`, `verified_at`; migration
+  backfills existing rows as `unverified`; `confidence` still works
+- ✅ `retest_attempts` with requested time, requester, result and note;
+  retest requests create a pending attempt
+- ✅ Stored `reports` rows (type, target, generated_at, generated_by, format,
+  HTML + JSON content); generating writes a record, list reads records, and the
+  legacy HTML/JSON endpoints still work
+- ✅ `GET/PUT /api/settings` for providers, workers, budgets, approval policy,
+  scope rules and noise profile; field-level validation errors
+- ✅ Secrets are AES-GCM encrypted, write-only, returned only as a last-four
+  hint; key from `ARTEX_EVIDENCE_KEY` or a local 0600 key file
+- ✅ `GET /api/usage` from real `ModelCall` rows; a row is written on every AI
+  call and the monthly counter is persisted in `budget_state`
+- ✅ `discovered_at` backfilled in migration `0004` (job time, else assessment
+  creation time)
+- ✅ Findings page with filter bar, sortable table and severity badges; detail
+  route with evidence, remediation, confirm/reject and retest history
+- ✅ Reports page with stored list, HTML/JSON downloads and a generate dialog
+- ✅ Activity & Audit page, newest first, with actor/action/date filters, raw
+  record detail and pagination
+- ✅ Settings page with grouped sections, inline field errors, save bar and
+  success toast, masked secret replace fields and the real usage panel
+- ✅ 275 tests pass; `next build` passes; e2e script now runs 53 checks
+- ⬜ Retest results are recorded by a run; the API only accepts the request
+- ⬜ Settings do not yet drive the running router or workers (stored only)
 
 ## Dashboard (frontend)
 - ✅ Next.js scaffold + app shell
 - ✅ Overview and Targets & Assets on real data
+- ✅ Findings, Findings detail, Reports, Activity & Audit and Settings pages
 - ⬜ Exposure map, Private API inventory
-- ⬜ Attack-path graph, Findings, Evidence viewer, Remediation, Retest
+- ⬜ Attack-path graph, Evidence viewer, Remediation run
 - ⬜ AI Model Intelligence page (models, GPU, routing, benchmarks, agreement)
-- ⬜ Usage / GPU cost monitoring, Audit history
+- 🟡 Usage panel on Settings (real numbers); GPU cost monitoring pending
