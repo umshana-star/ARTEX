@@ -327,7 +327,8 @@ def _run_discovery_tool(session: Session, a: Assessment, auth, scope, intent: di
     params = DiscoveryParams(subdomains=[], ports=[80, 443], api_doc_paths=[],
                              sensitive_paths=[], max_requests=20)
     engine_job = PublicSurfaceDiscoveryEngine(_probe_backend()).run_job(
-        session, assessment_id=a.id, auth=auth, scope=scope, params=params)
+        session, assessment_id=a.id, auth=auth, scope=scope, params=params,
+        run_id=job.id)
     return {"engine_job": engine_job.id, "stats": engine_job.stats}
 
 
