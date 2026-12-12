@@ -107,3 +107,20 @@ Triggers: `push` and `pull_request`. A failing step fails the job.
 **There is no `web/package-lock.json` on this branch**, so CI and the web image
 use `npm install`, not `npm ci`, and npm versions are not pinned. That is a
 known gap: `^` ranges resolve at build time. The pip side is pinned.
+
+## 4. Security model
+
+- Authorization first: out-of-scope targets refused before a probe and again at
+  execution.
+- AI proposes, code decides: scope, approval, budgets and writes are Python.
+- Approval: a plan needs operator approval; the verifier needs stored evidence.
+- Write gate: controlled writes only in approved, isolated, non-production
+  environments, with a write ledger.
+- Redaction before storage: headers, cookies, provider keys, credential pairs,
+  JWTs, emails and card numbers are masked before capping and encryption.
+- Encryption at rest: AES-GCM envelopes; production refuses to start without a
+  key; rotation re-encrypts every row and reports unreadable rows.
+- Sessions: server-side identity, throttled logins, reads need an account, writes
+  need the operator role.
+- Audit: authorization, refusal, runs, verification, decrypt failures and
+  interrupted jobs are recorded.
