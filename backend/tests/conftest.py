@@ -85,3 +85,29 @@ def operator_client():
                json={"username": OPERATOR_USER, "password": OPERATOR_PASSWORD})
     assert r.status_code == 200, r.text
     return c
+
+
+@pytest.fixture
+def reviewer_client():
+    """Client logged in as an authenticated non-operator (read-only role)."""
+    s = SessionLocal()
+    try:
+        from artex.auth.service import get_account_by_username
+        if get_account_by_username(s, REVIEWER_USER) is None:
+            create_account(s, REVIEWER_USER, REVIEWER_PASSWORD, is_operator=False)
+    finally:
+        s.close()
+    c = TestClient(app)
+    r = c.post("/operator/login",
+               json={"username": REVIEWER_USER, "password": REVIEWER_PASSWORD})
+    assert r.status_code == 200, r.text
+    return c
+
+
+@pytest.fixture
+def db_session():
+    s = SessionLocal()
+    try:
+        yield s
+    finally:
+        s.close()
