@@ -13,6 +13,7 @@ import enum
 import uuid
 
 from sqlalchemy import (
+    Boolean,
     JSON,
     DateTime,
     Enum,
@@ -404,7 +405,7 @@ class Job(Base):
     result: Mapped[dict] = mapped_column(JSON, default=dict)
     error: Mapped[str] = mapped_column(Text, default="")
     started_by: Mapped[str] = mapped_column(String(200), default="")
-    cancel_requested: Mapped[bool] = mapped_column(Integer, default=0)
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
     started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -489,14 +490,14 @@ class HttpExchange(Base):
     request_headers: Mapped[dict] = mapped_column(JSON, default=dict)
     request_body: Mapped[str | None] = mapped_column(EncryptedText(), nullable=True)
     request_body_size: Mapped[int] = mapped_column(Integer, default=0)
-    request_body_capped: Mapped[bool] = mapped_column(Integer, default=0)
-    request_body_omitted: Mapped[bool] = mapped_column(Integer, default=0)
+    request_body_capped: Mapped[bool] = mapped_column(Boolean, default=False)
+    request_body_omitted: Mapped[bool] = mapped_column(Boolean, default=False)
     response_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
     response_headers: Mapped[dict] = mapped_column(JSON, default=dict)
     response_body: Mapped[str | None] = mapped_column(EncryptedText(), nullable=True)
     response_body_size: Mapped[int] = mapped_column(Integer, default=0)
-    response_body_capped: Mapped[bool] = mapped_column(Integer, default=0)
-    response_body_omitted: Mapped[bool] = mapped_column(Integer, default=0)
+    response_body_capped: Mapped[bool] = mapped_column(Boolean, default=False)
+    response_body_omitted: Mapped[bool] = mapped_column(Boolean, default=False)
     duration_ms: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
