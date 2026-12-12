@@ -5,10 +5,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..auth.deps import current_account, require_operator
 from ..db import get_session
 from ..engines.discovery import LiveProbeBackend, ProbeBackend
 from ..engines.discovery.engine import DiscoveryParams, PublicSurfaceDiscoveryEngine
-from ..models import Asset, Confidence, DiscoveryJob, Evidence, Finding
+from ..models import (Asset, AuditEvent, Confidence, DiscoveryJob, Evidence, Finding,
+                      OperatorAccount)
 from ..schemas import AssetOut, DiscoveryStartIn, FindingOut, JobOut
 from .ai import get_router as get_asri_router
 from .assessments import _auth_record, _scope_entries
@@ -45,6 +47,7 @@ def start_discovery(
     payload: DiscoveryStartIn,
     session: Session = Depends(get_session),
     backend: ProbeBackend = Depends(get_probe_backend),
+    operator: OperatorAccount = Depends(require_operator),
 ):
     a = session.get(Assessment, assessment_id)
     if a is None:
@@ -62,11 +65,38 @@ def start_discovery(
         scope=_scope_entries(a),
         params=params,
     )
+    session.add(AuditEvent(
+        assessment_id=a.id, actor=f"operator:{operator.username}",
+        action="start_discovery", decision="allow",
+        detail={"operator_id": operator.id, "job_id": job.id,
+                "intensity_cap": params.intensity_cap}))
+    session.commit()
+
+    # Phase 5: a synchronous run also leaves a job record, so the Operations
+    # page shows one timeline for both sync and background runs.
+    import datetime as _dt
+
+    from ..runtime import jobs as runtime
+
+    record = runtime.create_job(
+        session, job_type="discovery", assessment_id=a.id,
+        target=a.targets[0].value if a.targets else "",
+        params={"mode": "sync"}, actor=f"operator:{operator.username}")
+    record.state = "completed"
+    record.progress = 100
+    record.started_at = job.started_at
+    record.finished_at = _dt.datetime.now(_dt.timezone.utc)
+    record.progress_detail = "completed in the request"
+    record.result = {"discovery_job_id": job.id, "stats": job.stats}
+    runtime.add_step(session, record, role="worker", name="discovery (sync)",
+                     detail={"engine_job": job.id, "stats": job.stats})
+    session.commit()
     return job
 
 
 @router.get("/assessments/{assessment_id}/discovery", response_model=list[JobOut])
-def list_jobs(assessment_id: str, session: Session = Depends(get_session)):
+def list_jobs(assessment_id: str, session: Session = Depends(get_session),
+              _acct: OperatorAccount = Depends(current_account)):
     rows = session.execute(
         select(DiscoveryJob).where(DiscoveryJob.assessment_id == assessment_id)
     ).scalars().all()
@@ -74,7 +104,8 @@ def list_jobs(assessment_id: str, session: Session = Depends(get_session)):
 
 
 @router.get("/discovery/{job_id}", response_model=JobOut)
-def get_job(job_id: str, session: Session = Depends(get_session)):
+def get_job(job_id: str, session: Session = Depends(get_session),
+            _acct: OperatorAccount = Depends(current_account)):
     job = session.get(DiscoveryJob, job_id)
     if job is None:
         raise HTTPException(404, "job not found")
@@ -82,19 +113,22 @@ def get_job(job_id: str, session: Session = Depends(get_session)):
 
 
 @router.get("/discovery/{job_id}/assets", response_model=list[AssetOut])
-def job_assets(job_id: str, session: Session = Depends(get_session)):
+def job_assets(job_id: str, session: Session = Depends(get_session),
+               _acct: OperatorAccount = Depends(current_account)):
     rows = session.execute(select(Asset).where(Asset.job_id == job_id)).scalars().all()
     return list(rows)
 
 
 @router.get("/discovery/{job_id}/findings", response_model=list[FindingOut])
-def job_findings(job_id: str, session: Session = Depends(get_session)):
+def job_findings(job_id: str, session: Session = Depends(get_session),
+                 _acct: OperatorAccount = Depends(current_account)):
     rows = session.execute(select(Finding).where(Finding.job_id == job_id)).scalars().all()
     return list(rows)
 
 
 @router.post("/discovery/{job_id}/analyze")
-def analyze_job(job_id: str, session: Session = Depends(get_session)):
+def analyze_job(job_id: str, session: Session = Depends(get_session),
+                operator: OperatorAccount = Depends(require_operator)):
     """Run ASRI independent analysis over a job's exposed/suspected findings.
 
     Advisory only — never elevates a finding to 'verified'.

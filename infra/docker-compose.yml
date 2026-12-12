@@ -1,21 +1,73 @@
-# Local dev dependencies for ARTEX: Postgres (pgvector) + Redis.
-# The backend also runs fine against SQLite with no containers (default).
+# ARTEX release stack: Postgres + API + web.
+#
+#   cd infra
+#   export ARTEX_EVIDENCE_KEY=$(openssl rand -hex 32)
+#   export POSTGRES_PASSWORD=$(openssl rand -hex 16)
+#   docker compose up --build -d
+#   docker compose ps
+#
+# Only the web port is published. Postgres and the API are reachable only on
+# the compose network. The evidence key comes from the environment: compose
+# stops with an error when it is missing, so it can never fall back to a key
+# file inside the container or to a value baked into an image.
+name: artex
+
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: postgres:16-alpine
     environment:
       POSTGRES_USER: artex
-      POSTGRES_PASSWORD: artex
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}"
       POSTGRES_DB: artex
-    ports:
-      - "5432:5432"
     volumes:
       - artex_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artex -d artex"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    restart: unless-stopped
 
-  redis:
-    image: redis:7
+  api:
+    build:
+      context: ../backend
+    environment:
+      ARTEX_ENV: prod
+      ARTEX_DATABASE_URL: postgresql+psycopg://artex:${POSTGRES_PASSWORD}@postgres:5432/artex
+      ARTEX_EVIDENCE_KEY: "${ARTEX_EVIDENCE_KEY:?ARTEX_EVIDENCE_KEY is required - generate one with openssl rand -hex 32}"
+      ARTEX_RUN_MIGRATIONS: "1"
+      ARTEX_CORS_ORIGINS: ""
+      ARTEX_AI_MODE: ${ARTEX_AI_MODE:-offline}
+      ARTEX_OPERATOR_USERNAME: ${ARTEX_OPERATOR_USERNAME:-}
+      ARTEX_OPERATOR_PASSWORD: ${ARTEX_OPERATOR_PASSWORD:-}
+      ARTEX_DB_POOL_SIZE: ${ARTEX_DB_POOL_SIZE:-5}
+      ARTEX_DB_MAX_OVERFLOW: ${ARTEX_DB_MAX_OVERFLOW:-10}
+      ARTEX_DB_POOL_RECYCLE: ${ARTEX_DB_POOL_RECYCLE:-1800}
+      ARTEX_DB_POOL_PRE_PING: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ../web
+    environment:
+      # Server-side calls to FastAPI stay on the compose network.
+      ARTEX_API_URL: http://api:8000
     ports:
-      - "6379:6379"
+      - "${ARTEX_WEB_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   artex_pg:

@@ -1,11 +1,13 @@
 """AI (ASRI) API — multi-model comparison and model-intelligence status."""
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from ..ai.asri import compare
 from ..ai.router import ROLES, ModelRouter
+from ..auth.deps import current_account, require_operator
 from ..config import get_settings
+from ..models import OperatorAccount
 from ..schemas import CompareIn, CompareOut, RoleOpinionOut
 
 router = APIRouter(prefix="/ai", tags=["ai"])
@@ -24,7 +26,7 @@ POLICY = "standard open-weight / API (no abliterated models)"
 
 
 @router.get("/models")
-def model_status():
+def model_status(_acct: OperatorAccount = Depends(current_account)):
     """Model-intelligence status for the dashboard: registered models + the
     model currently resolved for each role. Config-driven (see ModelRegistry)."""
     s = get_settings()
@@ -58,7 +60,8 @@ def _role_status(mr, role: str) -> dict:
 
 
 @router.post("/compare", response_model=CompareOut)
-def compare_finding(payload: CompareIn):
+def compare_finding(payload: CompareIn,
+                    _operator: OperatorAccount = Depends(require_operator)):
     mr = get_router()
     result = compare(
         mr,

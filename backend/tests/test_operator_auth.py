@@ -41,7 +41,7 @@ def _new_assessment(client, name="opauth"):
         "name": name, "targets": [{"kind": "domain", "value": "example.com"}]})
     aid = r.json()["id"]
     client.post(f"/assessments/{aid}/authorize",
-                json={"approved_by": "owner@example.com", "intensity": "validated"})
+                json={"intensity": "validated"})
     return aid
 
 
@@ -62,9 +62,9 @@ def test_login_wrong_password_rejected(client):
 
 # ---- unauthenticated privileged calls (fail closed) -----------------------
 
-def test_unauthenticated_environment_create_and_approve_rejected(client):
+def test_unauthenticated_environment_create_and_approve_rejected(client, operator_client):
     _seed_accounts()
-    aid = _new_assessment(client)
+    aid = _new_assessment(operator_client)
     r1 = client.post(f"/assessments/{aid}/test-environments",
                      json={"name": "e", "classification": "non_production",
                            "isolated": True, "scope_targets": ["example.com"]})
@@ -73,18 +73,18 @@ def test_unauthenticated_environment_create_and_approve_rejected(client):
     assert r2.status_code == 401
 
 
-def test_unauthenticated_controlled_write_grant_rejected(client):
+def test_unauthenticated_controlled_write_grant_rejected(client, operator_client):
     _seed_accounts()
-    aid = _new_assessment(client)
+    aid = _new_assessment(operator_client)
     r = client.post(f"/assessments/{aid}/controlled-writes/grant",
                     json={"write_quota": 5, "test_accounts": ["ACCT_A"]})
     assert r.status_code == 401
 
 
-def test_ai_engine_without_session_cannot_invoke_operator_ops(client):
+def test_ai_engine_without_session_cannot_invoke_operator_ops(client, operator_client):
     # An engine/worker holds no session token; a random/forged bearer is rejected.
     _seed_accounts()
-    aid = _new_assessment(client)
+    aid = _new_assessment(operator_client)
     r = client.post(f"/assessments/{aid}/controlled-writes/confirm", json={},
                     headers={"Authorization": "Bearer forged-token"})
     assert r.status_code == 401
@@ -92,9 +92,9 @@ def test_ai_engine_without_session_cannot_invoke_operator_ops(client):
 
 # ---- another identity / privilege ----------------------------------------
 
-def test_non_operator_identity_cannot_approve(client):
+def test_non_operator_identity_cannot_approve(client, operator_client):
     _seed_accounts()
-    aid = _new_assessment(client)
+    aid = _new_assessment(operator_client)
     h = _login(client, "intruder", "x-pass-123")
     r = client.post(f"/assessments/{aid}/test-environments",
                     json={"name": "e", "classification": "non_production",
@@ -105,9 +105,9 @@ def test_non_operator_identity_cannot_approve(client):
 
 # ---- spoofing / tampering with approval & operator fields -----------------
 
-def test_client_cannot_supply_operator_id_or_approval_fields(client):
+def test_client_cannot_supply_operator_id_or_approval_fields(client, operator_client):
     _seed_accounts()
-    aid = _new_assessment(client)
+    aid = _new_assessment(operator_client)
     h = _login(client, "operator", "op-pass-123")
     # extra fields (operator_id / approved_by / approved) are rejected (422).
     r1 = client.post(f"/assessments/{aid}/test-environments",
@@ -121,9 +121,9 @@ def test_client_cannot_supply_operator_id_or_approval_fields(client):
     assert r2.status_code == 422
 
 
-def test_approved_by_is_server_derived_not_client(client):
+def test_approved_by_is_server_derived_not_client(client, operator_client):
     op_id, _ = _seed_accounts()
-    aid = _new_assessment(client)
+    aid = _new_assessment(operator_client)
     h = _login(client, "operator", "op-pass-123")
     env = client.post(f"/assessments/{aid}/test-environments",
                       json={"name": "e", "classification": "non_production",
@@ -160,13 +160,13 @@ def test_expired_session_rejected(client):
 
 # ---- valid end-to-end operator setup enabling a controlled write ----------
 
-def test_full_operator_setup_enables_controlled_write(client):
+def test_full_operator_setup_enables_controlled_write(client, operator_client):
     from artex.engines.validation.service import ControlledWriteService
     from artex.authorization import Action
     from tests.test_controlled_validation import _FakeExecutor
 
     op_id, _ = _seed_accounts()
-    aid = _new_assessment(client, name="e2e")
+    aid = _new_assessment(operator_client, name="e2e")
     h = _login(client, "operator", "op-pass-123")
 
     env = client.post(f"/assessments/{aid}/test-environments",
@@ -195,13 +195,13 @@ def test_full_operator_setup_enables_controlled_write(client):
         s.close()
 
 
-def test_production_environment_still_read_only_end_to_end(client):
+def test_production_environment_still_read_only_end_to_end(client, operator_client):
     from artex.engines.validation.service import ControlledWriteService
     from artex.authorization import Action
     from tests.test_controlled_validation import _FakeExecutor
 
     _seed_accounts()
-    aid = _new_assessment(client, name="prod-e2e")
+    aid = _new_assessment(operator_client, name="prod-e2e")
     h = _login(client, "operator", "op-pass-123")
     env = client.post(f"/assessments/{aid}/test-environments",
                       json={"name": "prod", "classification": "production",
@@ -228,12 +228,12 @@ def test_production_environment_still_read_only_end_to_end(client):
         s.close()
 
 
-def test_privileged_actions_write_audit_events(client):
+def test_privileged_actions_write_audit_events(client, operator_client):
     from artex.db import SessionLocal
     from artex.models import AuditEvent
 
     _seed_accounts()
-    aid = _new_assessment(client, name="audit")
+    aid = _new_assessment(operator_client, name="audit")
     h = _login(client, "operator", "op-pass-123")
     client.post(f"/assessments/{aid}/test-environments",
                 json={"name": "e", "classification": "non_production",

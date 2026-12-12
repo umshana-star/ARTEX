@@ -244,48 +244,48 @@ def test_asri_integration_is_advisory_only(db_session):
 
 # ---- API endpoints --------------------------------------------------------
 
-def test_discovery_api_end_to_end(client):
+def test_discovery_api_end_to_end(operator_client):
     from artex.api.discovery import get_probe_backend
     from artex.main import app
 
     app.dependency_overrides[get_probe_backend] = lambda: SyntheticProbeBackend(_zone())
     try:
-        r = client.post("/assessments", json={
+        r = operator_client.post("/assessments", json={
             "name": "api-disc",
             "targets": [{"kind": "domain", "value": "example.com"}]})
         aid = r.json()["id"]
-        client.post(f"/assessments/{aid}/authorize",
-                    json={"approved_by": "owner@example.com", "intensity": "safe"})
+        operator_client.post(f"/assessments/{aid}/authorize",
+                    json={"intensity": "safe"})
 
-        r = client.post(f"/assessments/{aid}/discovery",
+        r = operator_client.post(f"/assessments/{aid}/discovery",
                         json={"subdomains": ["api"], "ports": [443]})
         assert r.status_code == 201, r.text
         job = r.json()
         assert job["status"] == "completed"
         jid = job["id"]
 
-        assets = client.get(f"/discovery/{jid}/assets").json()
+        assets = operator_client.get(f"/discovery/{jid}/assets").json()
         assert any(a["kind"] == "host" and a["value"] == "example.com" for a in assets)
 
-        findings = client.get(f"/discovery/{jid}/findings").json()
+        findings = operator_client.get(f"/discovery/{jid}/findings").json()
         assert any("Exposed API documentation" in f["title"] for f in findings)
         # evidence present with hash
         api_doc = next(f for f in findings if "Exposed API documentation" in f["title"])
         assert api_doc["evidence"][0]["sha256"]
 
         # ASRI analyze endpoint is advisory, does not verify
-        analyzed = client.post(f"/discovery/{jid}/analyze").json()
+        analyzed = operator_client.post(f"/discovery/{jid}/analyze").json()
         assert analyzed["analyzed"] > 0
         assert all("not proof" in r["note"].lower() for r in analyzed["results"])
-        after = client.get(f"/discovery/{jid}/findings").json()
+        after = operator_client.get(f"/discovery/{jid}/findings").json()
         assert all(f["confidence"] != "verified" for f in after)
     finally:
         app.dependency_overrides.pop(get_probe_backend, None)
 
 
-def test_discovery_requires_authorization(client):
-    r = client.post("/assessments", json={
+def test_discovery_requires_authorization(operator_client):
+    r = operator_client.post("/assessments", json={
         "name": "unauth", "targets": [{"kind": "domain", "value": "example.com"}]})
     aid = r.json()["id"]
-    r = client.post(f"/assessments/{aid}/discovery", json={})
+    r = operator_client.post(f"/assessments/{aid}/discovery", json={})
     assert r.status_code == 409  # not authorized

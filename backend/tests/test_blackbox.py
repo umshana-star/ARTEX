@@ -176,14 +176,14 @@ def test_blackbox_report_distinguishes_observed_vs_inferred_and_not_confirmed(se
 
 # ---- operator-gated API ----------------------------------------------------
 
-def test_blackbox_api_requires_operator_and_runs(client, server):
+def test_blackbox_api_requires_operator_and_runs(client, operator_client, server):
     from tests.test_operator_auth import _seed_accounts, _login
     port = server.server_address[1]
     _seed_accounts()
-    r = client.post("/assessments", json={"name": "bb", "targets": [{"kind": "ip", "value": "127.0.0.1"}]})
+    r = operator_client.post("/assessments", json={"name": "bb", "targets": [{"kind": "ip", "value": "127.0.0.1"}]})
     aid = r.json()["id"]
-    client.post(f"/assessments/{aid}/authorize",
-                json={"approved_by": "owner@example.com", "intensity": "validated"})
+    operator_client.post(f"/assessments/{aid}/authorize",
+                     json={"intensity": "validated"})
     base = f"http://127.0.0.1:{port}/"
     # unauthenticated -> 401
     assert client.post(f"/assessments/{aid}/blackbox", json={"base_url": base}).status_code == 401
@@ -196,12 +196,12 @@ def test_blackbox_api_requires_operator_and_runs(client, server):
     assert body["origin"] == "fixture"
 
 
-def test_blackbox_api_rejects_out_of_scope_base_url(client):
+def test_blackbox_api_rejects_out_of_scope_base_url(client, operator_client):
     from tests.test_operator_auth import _seed_accounts, _login
     _seed_accounts()
-    r = client.post("/assessments", json={"name": "bb2", "targets": [{"kind": "domain", "value": "example.com"}]})
+    r = operator_client.post("/assessments", json={"name": "bb2", "targets": [{"kind": "domain", "value": "example.com"}]})
     aid = r.json()["id"]
-    client.post(f"/assessments/{aid}/authorize", json={"approved_by": "o", "intensity": "validated"})
+    operator_client.post(f"/assessments/{aid}/authorize", json={"intensity": "validated"})
     h = _login(client, "operator", "op-pass-123")
     resp = client.post(f"/assessments/{aid}/blackbox",
                        json={"base_url": "https://evil.test/"}, headers=h)

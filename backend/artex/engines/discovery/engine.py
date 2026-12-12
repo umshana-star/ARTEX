@@ -17,11 +17,13 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import time
 from dataclasses import asdict, dataclass, field
 
 from sqlalchemy.orm import Session
 
 from ...audit import record_decision
+from ...evidence.redaction import redact_headers
 from ...authorization import (
     Action,
     AuthorizationRecord,
@@ -32,6 +34,7 @@ from ...authorization import (
     parse_intensity,
 )
 from ...models import Asset, Confidence, DiscoveryJob, Evidence, Finding, Severity
+from ...traffic import record_exchange
 from .probes import ProbeBackend, RateLimiter, RateLimitExceeded
 
 DEFAULT_SUBDOMAINS = ["www", "api", "admin", "dev", "staging", "test", "app", "portal"]
@@ -152,6 +155,20 @@ class PublicSurfaceDiscoveryEngine:
         session.flush()
         return f
 
+    # ---- traffic capture ----------------------------------------------------
+
+    def _capture(self, session, job, run_id, *, target, url, method, request_headers,
+                 request_body, status, response_headers, response_body,
+                 duration_ms, finding_id=None, error=None) -> None:
+        """One outbound HTTP exchange, redacted and capped by `traffic`."""
+        record_exchange(
+            session, assessment_id=job.assessment_id, target=target, url=url,
+            method=method or "GET", run_id=run_id, discovery_job_id=job.id,
+            finding_id=finding_id, request_headers=request_headers,
+            request_body=request_body, response_status=status,
+            response_headers=response_headers, response_body=response_body,
+            duration_ms=duration_ms, error=error)
+
     # ---- main orchestration -------------------------------------------------
 
     def run_job(
@@ -163,6 +180,7 @@ class PublicSurfaceDiscoveryEngine:
         scope: list[ScopeEntry],
         params: DiscoveryParams | None = None,
         now: dt.datetime | None = None,
+        run_id: str = "",
     ) -> DiscoveryJob:
         params = params or DiscoveryParams()
         now = now or dt.datetime.now(dt.timezone.utc)
@@ -254,9 +272,11 @@ class PublicSurfaceDiscoveryEngine:
                                   description="http_fingerprint", target=base,
                                   intensity="safe", now=now, stats=stats):
                         probe(host)
+                        started = time.perf_counter()
                         hr = self.backend.http_fingerprint(base, timeout)
+                        elapsed = int((time.perf_counter() - started) * 1000)
                         if hr.ok and hr.status is not None:
-                            self._finding(
+                            found = self._finding(
                                 session, job, asset=host_asset,
                                 title=f"Web service fingerprint: {host}",
                                 description="Public HTTP response captured (headers/tech/title).",
@@ -266,9 +286,23 @@ class PublicSurfaceDiscoveryEngine:
                                            "data": {"url": base, "status": hr.status,
                                                     "server": hr.server, "title": hr.title,
                                                     "technologies": hr.technologies,
-                                                    "headers": hr.headers,
+                                                    "headers": redact_headers(dict(hr.headers)),
                                                     "body_prefix_sha256": hr.body_prefix_sha256}}],
                             )
+                            self._capture(
+                                session, job, run_id, target=host, url=base,
+                                method=hr.method, request_headers=hr.request_headers,
+                                request_body=hr.request_body, status=hr.status,
+                                response_headers=hr.headers,
+                                response_body=hr.response_body,
+                                duration_ms=elapsed, finding_id=found.id)
+                        else:
+                            self._capture(
+                                session, job, run_id, target=host, url=base,
+                                method=hr.method, request_headers=hr.request_headers,
+                                request_body=hr.request_body, status=None,
+                                response_headers=hr.headers, response_body=None,
+                                duration_ms=elapsed, error=hr.error)
 
                     if scheme == "https" and self._gate(
                             session, job, auth, scope, description="tls_inspect",
@@ -303,7 +337,9 @@ class PublicSurfaceDiscoveryEngine:
                                           intensity="safe", now=now, stats=stats):
                             continue
                         probe(host)
+                        started = time.perf_counter()
                         pres = self.backend.fetch_path(url, timeout)
+                        elapsed = int((time.perf_counter() - started) * 1000)
                         if not pres.ok or pres.status in (None, 404):
                             continue
                         if pres.present:
@@ -318,6 +354,14 @@ class PublicSurfaceDiscoveryEngine:
                                                     "content_type": pres.content_type,
                                                     "content_length": pres.content_length}}],
                             )
+                            self._capture(
+                                session, job, run_id, target=host, url=url,
+                                method=pres.method,
+                                request_headers=pres.request_headers,
+                                request_body=pres.request_body, status=pres.status,
+                                response_headers=pres.response_headers,
+                                response_body=pres.response_body,
+                                duration_ms=elapsed, finding_id=f.id)
                             findings_for_asri.append(f)
                         elif pres.protected:
                             self._finding(
@@ -329,6 +373,14 @@ class PublicSurfaceDiscoveryEngine:
                                            "summary": f"{url} {pres.status}",
                                            "data": {"url": url, "status": pres.status}}],
                             )
+                            self._capture(
+                                session, job, run_id, target=host, url=url,
+                                method=pres.method,
+                                request_headers=pres.request_headers,
+                                request_body=pres.request_body, status=pres.status,
+                                response_headers=pres.response_headers,
+                                response_body=pres.response_body,
+                                duration_ms=elapsed)
 
                     # --- Sensitive files (metadata only; never download body) ---
                     for path in params.sensitive_paths:
@@ -338,7 +390,9 @@ class PublicSurfaceDiscoveryEngine:
                                           intensity="safe", now=now, stats=stats):
                             continue
                         probe(host)
+                        started = time.perf_counter()
                         pres = self.backend.fetch_path(url, timeout)
+                        elapsed = int((time.perf_counter() - started) * 1000)
                         if not pres.ok or pres.status in (None, 404):
                             continue
                         if pres.present:
@@ -355,6 +409,14 @@ class PublicSurfaceDiscoveryEngine:
                                                     "body_prefix_sha256": pres.body_prefix_sha256,
                                                     "note": "metadata only; private body not retrieved"}}],
                             )
+                            self._capture(
+                                session, job, run_id, target=host, url=url,
+                                method=pres.method,
+                                request_headers=pres.request_headers,
+                                request_body=pres.request_body, status=pres.status,
+                                response_headers=pres.response_headers,
+                                response_body=pres.response_body,
+                                duration_ms=elapsed, finding_id=f.id)
                             findings_for_asri.append(f)
                         elif pres.protected:
                             self._finding(

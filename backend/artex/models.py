@@ -13,6 +13,7 @@ import enum
 import uuid
 
 from sqlalchemy import (
+    Boolean,
     JSON,
     DateTime,
     Enum,
@@ -25,6 +26,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
+from .security.crypto import EncryptedJSON, EncryptedText
 
 
 def _uuid() -> str:
@@ -201,6 +203,11 @@ class Asset(Base):
     value: Mapped[str] = mapped_column(String(500))
     attributes: Mapped[dict] = mapped_column(JSON, default=dict)
     confidence: Mapped[Confidence] = mapped_column(Enum(Confidence), default=Confidence.discovered)
+    # Phase 3: when the asset was first observed (stored rows need a timestamp
+    # for the product asset list; discovery jobs are not always present).
+    discovered_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=_now
+    )
 
     assessment: Mapped[Assessment] = relationship(back_populates="assets")
     findings: Mapped[list["Finding"]] = relationship(
@@ -223,10 +230,18 @@ class Finding(Base):
     confidence: Mapped[Confidence] = mapped_column(Enum(Confidence), default=Confidence.unknown)
     remediation: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # Phase 4: an explicit human decision, separate from `confidence` (which the
+    # engines still write). Backfilled as unverified for existing rows.
+    verification_status: Mapped[str] = mapped_column(String(16), default="unverified")
+    verified_by: Mapped[str] = mapped_column(String(200), default="")
+    verified_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     assessment: Mapped[Assessment] = relationship(back_populates="findings")
     asset: Mapped[Asset | None] = relationship(back_populates="findings")
     evidence: Mapped[list["Evidence"]] = relationship(
+        back_populates="finding", cascade="all, delete-orphan"
+    )
+    retests: Mapped[list["RetestAttempt"]] = relationship(
         back_populates="finding", cascade="all, delete-orphan"
     )
 
@@ -238,7 +253,8 @@ class Evidence(Base):
     finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id"))
     kind: Mapped[str] = mapped_column(String(64))  # http_exchange, log, screenshot, diff...
     summary: Mapped[str] = mapped_column(Text, default="")
-    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Phase 6: encrypted at rest (AES-GCM envelope). Reads stay `ev.data`.
+    data: Mapped[dict] = mapped_column(EncryptedJSON(), default=dict)
     sha256: Mapped[str] = mapped_column(String(64), default="")
     # --- Phase 5: redaction + provenance ---
     redacted: Mapped[bool] = mapped_column(Integer, default=0)
@@ -306,6 +322,185 @@ class OperatorSession(Base):
     expires_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True))
     last_used_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked: Mapped[bool] = mapped_column(Integer, default=0)
+
+
+class RetestAttempt(Base):
+    """One requested retest of a finding. Result starts as pending."""
+    __tablename__ = "retest_attempts"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    finding_id: Mapped[str] = mapped_column(ForeignKey("findings.id"))
+    requested_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    requested_by: Mapped[str] = mapped_column(String(200), default="")
+    result: Mapped[str] = mapped_column(String(16), default="pending")  # pending|passed|failed
+    completed_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+
+    finding: Mapped[Finding] = relationship(back_populates="retests")
+
+
+class Report(Base):
+    """A generated report. Content is stored so the list is not derived."""
+    __tablename__ = "reports"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    assessment_id: Mapped[str] = mapped_column(ForeignKey("assessments.id"))
+    type: Mapped[str] = mapped_column(String(32), default="access_control")
+    target: Mapped[str] = mapped_column(String(300), default="")
+    generated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    generated_by: Mapped[str] = mapped_column(String(200), default="")
+    format: Mapped[str] = mapped_column(String(32), default="html+json")
+    content_html: Mapped[str] = mapped_column(Text, default="")
+    content_json: Mapped[str] = mapped_column(Text, default="")
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class AppSetting(Base):
+    """One JSON document per settings group (safe values only)."""
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_by: Mapped[str] = mapped_column(String(200), default="")
+
+
+class SecretSetting(Base):
+    """Write-only secret: AES-GCM ciphertext plus a masked hint. Never returned."""
+    __tablename__ = "secret_settings"
+
+    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ciphertext: Mapped[str] = mapped_column(Text, default="")
+    hint: Mapped[str] = mapped_column(String(16), default="")
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_by: Mapped[str] = mapped_column(String(200), default="")
+
+
+class BudgetState(Base):
+    """Persisted spend counter per UTC month, so a restart does not reset it."""
+    __tablename__ = "budget_state"
+
+    month: Mapped[str] = mapped_column(String(7), primary_key=True)  # YYYY-MM
+    spent_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class Job(Base):
+    """One long run, executed in a background worker thread.
+
+    `state` is one of queued, running, completed, failed, cancelled. Progress is
+    a honest 0-100 counter updated by the runner. A synchronous endpoint that
+    keeps working also writes one of these rows (see `runtime.jobs`).
+    """
+    __tablename__ = "jobs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    assessment_id: Mapped[str | None] = mapped_column(ForeignKey("assessments.id"), nullable=True)
+    type: Mapped[str] = mapped_column(String(32), default="discovery")  # discovery|retest|trinity
+    target: Mapped[str] = mapped_column(String(300), default="")
+    state: Mapped[str] = mapped_column(String(16), default="queued")
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    progress_detail: Mapped[str] = mapped_column(String(300), default="")
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+    started_by: Mapped[str] = mapped_column(String(200), default="")
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    started_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    steps: Mapped[list["JobStep"]] = relationship(
+        back_populates="job", cascade="all, delete-orphan", order_by="JobStep.index_no"
+    )
+
+
+class JobStep(Base):
+    """One traced step of a job: who ran it, what it did, and what it cost."""
+    __tablename__ = "job_steps"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"))
+    index_no: Mapped[int] = mapped_column(Integer, default=0)
+    role: Mapped[str] = mapped_column(String(16), default="worker")  # planner|worker|verifier
+    name: Mapped[str] = mapped_column(String(120), default="")
+    state: Mapped[str] = mapped_column(String(16), default="ok")  # ok|skipped|failed|blocked
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    started_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    job: Mapped[Job] = relationship(back_populates="steps")
+
+
+class Worker(Base):
+    """Worker registry entry. The orchestrator/queue updates it; it is not config."""
+    __tablename__ = "workers"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    role: Mapped[str] = mapped_column(String(16), default="worker")  # planner|worker|verifier
+    state: Mapped[str] = mapped_column(String(16), default="offline")  # idle|busy|offline
+    current_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_heartbeat: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    jobs_done: Mapped[int] = mapped_column(Integer, default=0)
+    jobs_failed: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(String(300), default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class TrinityPlan(Base):
+    """An operator objective, the proposed intents, and its scope refusal (if any)."""
+    __tablename__ = "trinity_plans"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    assessment_id: Mapped[str] = mapped_column(ForeignKey("assessments.id"))
+    objective: Mapped[str] = mapped_column(Text, default="")
+    target: Mapped[str] = mapped_column(String(300), default="")
+    status: Mapped[str] = mapped_column(String(16), default="proposed")  # proposed|approved|refused
+    intents: Mapped[list] = mapped_column(JSON, default=list)
+    refusal: Mapped[str] = mapped_column(Text, default="")
+    rationale: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class HttpExchange(Base):
+    """One outbound HTTP request to a target, captured during a run.
+
+    Headers and URL are redacted before they are stored. Bodies are redacted,
+    capped (with the original size kept) and encrypted at rest. A capped row says
+    so, so it never looks complete.
+    """
+    __tablename__ = "http_exchanges"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_uuid)
+    assessment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("assessments.id"), nullable=True)
+    run_id: Mapped[str] = mapped_column(String(32), default="")
+    discovery_job_id: Mapped[str] = mapped_column(String(32), default="")
+    finding_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    target: Mapped[str] = mapped_column(String(300), default="")
+    host: Mapped[str] = mapped_column(String(300), default="")
+    method: Mapped[str] = mapped_column(String(12), default="GET")
+    url: Mapped[str] = mapped_column(String(2000), default="")
+    request_headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    request_body: Mapped[str | None] = mapped_column(EncryptedText(), nullable=True)
+    request_body_size: Mapped[int] = mapped_column(Integer, default=0)
+    request_body_capped: Mapped[bool] = mapped_column(Boolean, default=False)
+    request_body_omitted: Mapped[bool] = mapped_column(Boolean, default=False)
+    response_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_headers: Mapped[dict] = mapped_column(JSON, default=dict)
+    response_body: Mapped[str | None] = mapped_column(EncryptedText(), nullable=True)
+    response_body_size: Mapped[int] = mapped_column(Integer, default=0)
+    response_body_capped: Mapped[bool] = mapped_column(Boolean, default=False)
+    response_body_omitted: Mapped[bool] = mapped_column(Boolean, default=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class AuditEvent(Base):

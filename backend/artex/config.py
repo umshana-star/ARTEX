@@ -20,7 +20,22 @@ class Settings(BaseSettings):
 
     env: Literal["dev", "test", "prod"] = "dev"
     database_url: str = "sqlite:///./artex.db"
-    redis_url: str = "redis://localhost:6379/0"
+
+    # Postgres connection pool. Ignored for SQLite, which has no pool of this
+    # shape. See docs/POSTGRES.md for what each value costs.
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_recycle: int = 1800          # seconds; shorter than any usual proxy idle cut
+    db_pool_pre_ping: bool = True
+
+    # Run `alembic upgrade head` during startup. The API container sets this to 1
+    # so a fresh database is brought to the current revision before one request.
+    run_migrations: bool = False
+
+    # Browser origins allowed to call the API directly (comma-separated).
+    # Default: the local web app only. The production web app proxies same-origin,
+    # so this list can stay empty there.
+    cors_origins: str = "http://localhost:3000"
 
     # AI layer
     ai_mode: Literal["offline", "auto"] = "offline"
@@ -43,6 +58,20 @@ class Settings(BaseSettings):
     operator_username: str | None = None
     operator_password: str | None = None            # bootstrap only; rotate after first login
     session_ttl_minutes: int = 720                  # server-side session lifetime
+
+    # Key material for write-only secret settings (AES-GCM). If unset, a local
+    # 0600 key file is generated so secrets are never stored in plaintext.
+    evidence_key: str | None = None
+    secret_key_file: str = ".artex-secret.key"
+
+    # Login throttling (per username + client IP).
+    login_max_attempts: int = 5
+    login_window_seconds: int = 300
+    login_lockout_seconds: int = 300
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
 
 @lru_cache

@@ -147,14 +147,14 @@ def test_discovery_integration_runs_through_phase2_gate(src):
         s.close()
 
 
-def test_orchestrate_api_requires_operator(client, src):
+def test_orchestrate_api_requires_operator(client, operator_client, src):
     from tests.test_operator_auth import _seed_accounts, _login
     _seed_accounts()
-    r = client.post("/assessments", json={"name": "orch-api",
+    r = operator_client.post("/assessments", json={"name": "orch-api",
                     "targets": [{"kind": "domain", "value": "example.com"}]})
     aid = r.json()["id"]
-    client.post(f"/assessments/{aid}/authorize",
-                json={"approved_by": "owner@example.com", "intensity": "validated"})
+    operator_client.post(f"/assessments/{aid}/authorize",
+                     json={"intensity": "validated"})
     # unauthenticated -> 401
     assert client.post(f"/assessments/{aid}/orchestrate",
                        json={"source_root": src}).status_code == 401

@@ -90,6 +90,6 @@ is never elevated to `verified`.
   passive-DNS/cert-transparency enumeration yet.
 - CIDR scope entries are honored for authorization but not auto-enumerated
   host-by-host (noise control).
-- Schema changes are applied via `create_all`; there is no migration tool yet,
-  so a pre-existing dev SQLite DB from an earlier phase must be recreated
-  (Postgres + Alembic migrations are a later-phase item).
+- In dev/test, tables are created with `create_all`. Production schema changes
+  use Alembic (`backend/migrations`, `docs/MIGRATIONS.md`); `0001_baseline`
+  already includes `discovery_jobs` and the discovery columns.
