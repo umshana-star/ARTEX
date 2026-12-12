@@ -1,0 +1,1 @@
+Postgres ran on one local instance (test-only pgserver binaries): no failover, replication, database TLS, backup/restore drill or old-release migration.
