@@ -23,7 +23,7 @@ Phase 1 (foundation) is implemented and tested:
 - Pluggable AI providers (Claude API, Modal-hosted open-weight models) with a
   deterministic offline provider so the system runs and is testable with **no**
   external credentials
-- Test suite (`backend/tests`) — **233 tests**
+- Test suite (`backend/tests`) — **307 tests**, green on SQLite and Postgres
 
 **Phase 2 (Public Attack-Surface Discovery)** is implemented and tested: a
 working discovery engine (DNS → ports → HTTP fingerprint → TLS → API docs →
@@ -72,6 +72,15 @@ app shell with all ten sections lives in `web/`. Sections are honest
 "not built yet" states — no sample data. See `docs/AUDIT.md`,
 `docs/TRINITY_PLAN.md` and `docs/SECURITY.md`.
 
+**Phase 7 release (Postgres, Compose, CI):** the API runs on Postgres through
+`psycopg`, with the schema built by the Alembic chain `0001` → `0006` and a
+connection pool (`pool_size`, `max_overflow`, `pool_recycle`, `pre_ping`).
+`infra/docker-compose.yml` starts Postgres, the API and the web app; the evidence
+key and the database password come from the environment and compose refuses to
+start without them. `.github/workflows/ci.yml` runs pytest on SQLite and on a
+Postgres service, the e2e script, the typecheck and the production build.
+See `docs/POSTGRES.md` and the full release record in `docs/FINAL_REPORT.md`.
+
 Remaining work (section content, Trinity AI roles, evidence/traffic views,
 reports, settings, retesting automation, more framework parsers) is tracked in
 `docs/CHECKLIST.md`.
@@ -82,7 +91,7 @@ reports, settings, retesting automation, more framework parsers) is tracked in
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-pytest -q                 # 233 tests against SQLite + offline AI provider
+pytest -q                 # 307 tests against SQLite + offline AI provider
 ARTEX_OPERATOR_USERNAME=operator ARTEX_OPERATOR_PASSWORD='change-me-now' \
   uvicorn artex.main:app --reload
 # open http://127.0.0.1:8000/docs
@@ -103,7 +112,22 @@ route handler proxies them to FastAPI, forwards the HttpOnly session cookie and
 removes the bearer token from the login response body. `npm run build` produces
 the production build.
 
+## Run the whole stack
+
+```bash
+cd infra
+export ARTEX_EVIDENCE_KEY=$(openssl rand -hex 32)
+export POSTGRES_PASSWORD=$(openssl rand -hex 16)
+docker compose up --build -d
+# open http://localhost:3000
+```
+
+Only the web port is published. The API applies migrations at startup.
+
 ## Key documents
+
+- `docs/FINAL_REPORT.md` — the release record: what was built, every check with its real output, and what is not covered
+- `docs/POSTGRES.md` — connection string, pool settings, migrations, tests against Postgres
 
 - `docs/AUDIT.md` — Phase 1 audit: real architecture, endpoints, gaps, test evidence
 - `docs/TRINITY_PLAN.md` — phased plan for the TRINITY product
