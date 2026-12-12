@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import datetime as dt
-import sqlite3
 import uuid
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 
 from artex import security
 from artex.config import Settings
@@ -111,9 +110,10 @@ def _run_discovery(client, aid: str) -> str:
     return job_id
 
 
-def _raw_db() -> sqlite3.Connection:
-    path = engine.url.database
-    return sqlite3.connect(path)
+def _raw_rows(sql: str, params: dict | None = None) -> list:
+    """Read the stored bytes straight from the database, with no ORM decoding."""
+    with engine.connect() as conn:
+        return list(conn.execute(text(sql), params or {}).all())
 
 
 # ---- capture ---------------------------------------------------------------
@@ -152,18 +152,12 @@ def test_no_secret_reaches_the_database_or_the_api(operator_client):
     aid = _assessment(operator_client)
     _run_discovery(operator_client, aid)
 
-    raw = _raw_db()
-    try:
-        blobs = [r[0] or "" for r in raw.execute(
-            "SELECT request_body FROM http_exchanges")]
-        blobs += [r[0] or "" for r in raw.execute(
-            "SELECT response_body FROM http_exchanges")]
-        blobs += [r[0] or "" for r in raw.execute("SELECT request_headers FROM http_exchanges")]
-        blobs += [r[0] or "" for r in raw.execute("SELECT data FROM evidence")]
-        headers_raw = " ".join(r[0] or "" for r in raw.execute(
-            "SELECT response_headers FROM http_exchanges"))
-    finally:
-        raw.close()
+    blobs = [str(r[0] or "") for r in _raw_rows("SELECT request_body FROM http_exchanges")]
+    blobs += [str(r[0] or "") for r in _raw_rows("SELECT response_body FROM http_exchanges")]
+    blobs += [str(r[0] or "") for r in _raw_rows("SELECT request_headers FROM http_exchanges")]
+    blobs += [str(r[0] or "") for r in _raw_rows("SELECT data FROM evidence")]
+    headers_raw = " ".join(str(r[0] or "") for r in _raw_rows(
+        "SELECT response_headers FROM http_exchanges"))
     joined = "\n".join(blobs) + headers_raw
     for secret in (SECRET_TOKEN, SECRET_COOKIE, SECRET_ENV,
                    "api-key-phase6-secret"):
@@ -186,14 +180,9 @@ def test_bodies_and_evidence_are_ciphertext_on_disk(operator_client):
     aid = _assessment(operator_client)
     _run_discovery(operator_client, aid)
 
-    raw = _raw_db()
-    try:
-        body = raw.execute(
-            "SELECT response_body FROM http_exchanges WHERE url = ?",
-            (f"https://{TARGET}",)).fetchone()[0]
-        env_row = raw.execute("SELECT data FROM evidence LIMIT 1").fetchone()[0]
-    finally:
-        raw.close()
+    body = _raw_rows("SELECT response_body FROM http_exchanges WHERE url = :url",
+                     {"url": f"https://{TARGET}"})[0][0]
+    env_row = _raw_rows("SELECT data FROM evidence LIMIT 1")[0][0]
     assert body.startswith("v1:"), body[:40]
     assert "phase6" not in body and "<html>" not in body
     assert env_row.startswith("v1:"), env_row[:40]
@@ -343,14 +332,9 @@ def test_key_rotation_reencrypts_rows(operator_client, monkeypatch):
         assert counts["unreadable"] == 0
     finally:
         s.close()
-    raw = _raw_db()
-    try:
-        body = raw.execute(
-            "SELECT response_body FROM http_exchanges WHERE url = ?",
-            (f"https://{TARGET}",)).fetchone()[0]
-        blob = raw.execute("SELECT data FROM evidence LIMIT 1").fetchone()[0]
-    finally:
-        raw.close()
+    body = _raw_rows("SELECT response_body FROM http_exchanges WHERE url = :url",
+                     {"url": f"https://{TARGET}"})[0][0]
+    blob = _raw_rows("SELECT data FROM evidence LIMIT 1")[0][0]
     assert crypto.decrypt_text(blob, key=new).startswith("{")
     assert "phase6" in crypto.decrypt_text(body, key=new)
     with pytest.raises(crypto.DecryptionError):
